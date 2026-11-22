@@ -33,6 +33,18 @@ headerbar .title {
   color: #687582;
 }
 
+.simulation-banner {
+  background-color: #1d1a13;
+  border-bottom: 1px solid #5b4b2c;
+  padding: 7px 14px;
+  color: #d5b575;
+}
+
+.simulation-text {
+  color: #d5b575;
+  font-size: 12px;
+}
+
 .nav-rail {
   background-color: #0b0f14;
   border-right: 1px solid #202932;

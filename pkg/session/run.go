@@ -55,6 +55,9 @@ func Run(ctx context.Context, in io.Reader, out, errOut io.Writer, options Optio
 		reader := bufio.NewReaderSize(in, MaxRequestLine+1)
 		for {
 			line, tooLong, readErr := readRequestLine(reader)
+			// ReadSlice aliases the reader's internal buffer, which is reused by
+			// the next iteration before the consumer necessarily handles it.
+			line = append([]byte(nil), line...)
 			select {
 			case lines <- lineResult{line: line, tooLong: tooLong, err: readErr}:
 			case <-ctx.Done():

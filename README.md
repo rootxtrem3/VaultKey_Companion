@@ -1,9 +1,9 @@
 # VaultKey Companion
 
-`vaultkey` is a dependency-free command-line companion for the VaultKey
-rev-D USB security key. It talks to the device over its CDC-ACM serial
-interface using the firmware's JSON Lines protocol v1. It does not modify the
-firmware, PCB, or enclosure projects.
+VaultKey Companion provides a native GTK4 desktop application for Linux and a
+cgo-free `vaultkey` command-line client. Both talk to the VaultKey rev-D USB
+security key over its CDC-ACM serial interface using firmware protocol v1. The
+project does not modify the firmware, PCB, or enclosure projects.
 
 The companion is intentionally read-through-the-device: it can add, replace,
 list labels, import TOTP URIs, set the clock, and lock the vault, but it cannot
@@ -35,6 +35,8 @@ read passwords back, unlock the vault, or bypass the physical PIN.
 
 - Auto-detects VaultKey CDC ports on Linux, macOS, and Windows, or accepts an
   explicit `--port`.
+- Native GTK4 Linux desktop interface with Overview, Vault, Authenticator, USB,
+  and Settings pages. It uses no browser, WebKit, or JavaScript runtime.
 - Read-only inspection: identity, lock/RTC/storage/USB state, clock, and a
   diagnostic report.
 - Credential management: add, full replacement by entry ID, list labels,
@@ -44,8 +46,9 @@ read passwords back, unlock the vault, or bypass the physical PIN.
 - `lock` clears the vault lock state and revokes CDC authorization.
 - `watch` polls status until interrupted.
 - JSON output for scripts (`--json`; `watch --json` emits JSON Lines).
-- No third-party Go modules; the CLI is cgo-free. The optional Windows DLL
-  prototype in `cmd/vaultkey-dll` uses cgo and is not part of the release.
+- The CLI remains cgo-free and has no third-party Go dependencies. The Linux
+  desktop application uses the gotk4 bindings and GTK4. The optional Windows
+  DLL prototype in `cmd/vaultkey-dll` uses cgo and is not part of the release.
 
 ## Security model
 
@@ -85,8 +88,14 @@ read passwords back, unlock the vault, or bypass the physical PIN.
 - `--debug` logs command names, byte counts, and success/failure only. Request
   fields and response bodies are never logged. Byte counts still reveal secret
   lengths, so avoid `--debug` when that matters.
-- Secrets are sent only to the device. The app does not write them to disk,
-  logs, clipboard, or argv.
+- Physical-device secrets are sent only to the device. The app does not write
+  them to disk, logs, clipboard, or argv because protocol v1 cannot read them
+  back.
+- The desktop accepts a password or TOTP URI only in an explicit add dialog
+  (or the simulator-only credential edit dialog) and clears the secret entry
+  after submission. The explicit host simulator can reveal and copy only its
+  temporary test values, and only after a Show/Copy action; it never copies a
+  value automatically.
 - Go strings are immutable, so the app cannot guarantee memory zeroization.
   A compromised host can observe the process; the device protects data at
   rest, not against a hostile host.
@@ -101,8 +110,13 @@ outcome is unknown. It does **not** retry. Reconnect and inspect state
 
 ## Requirements
 
-- Go 1.24 or newer to build. No network access is needed after checkout; the
-  project has no external modules.
+- Go 1.24 or newer to build. After Go modules have been downloaded, builds do
+  not need network access.
+- The Linux desktop requires GTK 4 development files, `pkg-config`, a C
+  compiler, and cgo. The CLI does not require GTK or cgo.
+- The optional firmware-backed simulator additionally needs a C++17 compiler,
+  OpenSSL development files, and a neighboring `VaultKey_Firmware` checkout
+  with its PlatformIO ArduinoJson dependency installed.
 - The device must run firmware protocol v1. The companion rejects any other
   protocol value before issuing management commands.
 - Linux, macOS, or Windows. Linux and macOS use termios directly; Windows uses
@@ -115,13 +129,46 @@ outcome is unknown. It does **not** retry. Reconnect and inspect state
 ```sh
 make build                 # bin/vaultkey with version/commit/date ldflags
 ./bin/vaultkey version
+
+make app                   # bin/vaultkey-companion (Linux, GTK4)
+./bin/vaultkey-companion
 ```
 
 Direct build:
 
 ```sh
 CGO_ENABLED=0 go build -trimpath -o bin/vaultkey ./cmd/vaultkey
+CGO_ENABLED=1 go build -trimpath -o bin/vaultkey-companion ./cmd/vaultkey-gui
 ```
+
+Install the desktop binary and launcher under `/usr/local` (override `PREFIX`
+and `DESTDIR` for packaging):
+
+```sh
+sudo make install
+```
+
+### Test with the firmware-backed simulator
+
+On Linux, the development simulator compiles the real firmware command,
+protocol, authentication, credential/TOTP, codec, and crypto sources against
+host adapters, then exposes them through a PTY to the normal GTK application:
+
+```sh
+make app-sim
+```
+
+The simulator is opt-in and unmistakably marked in the window. Its records are
+temporary and provide no hardware security. Click **Connect** to exercise the
+normal client/transport path. Selecting a simulated credential exposes its
+temporary fields behind explicit Show/Copy actions and enables safe
+complete-replacement editing; selecting a simulated TOTP
+entry displays a code generated by the real firmware TOTP implementation and
+provides explicit Show/Copy secret controls. These controls remain unavailable
+for physical protocol-v1 devices. See
+[docs/FIRMWARE_SIMULATOR.md](docs/FIRMWARE_SIMULATOR.md) for the exact reused
+firmware files, host substitutions, known firmware compatibility shims, and
+limitations.
 
 Release artifacts for Linux, macOS, and Windows (amd64 and arm64) plus
 `SHA256SUMS`:
@@ -376,6 +423,9 @@ sequential numbers. Use `list` to discover them.
 
 ```sh
 make check        # gofmt check, go vet, unit tests, race tests
+make app-test     # native UI state and GTK package tests
+make app-smoke    # launch the GTK shell under Xvfb and close it cleanly
+make firmware-sim-test # exercise real firmware command sources over a PTY
 make integration  # PTY simulator CLI + hidden-prompt checks (needs python3)
 make release      # six cross-built artifacts with SHA256SUMS
 ```
@@ -395,15 +445,22 @@ list of what was not tested.
 
 ```text
 cmd/vaultkey/            process entry point and ldflags version variables
+cmd/vaultkey-gui/        native Linux GTK4 process entry point
 cmd/vaultkey-dll/        optional Windows DLL prototype (cgo; not in release)
 internal/cli/            argument parsing, commands, output, exit codes
+internal/ui/             GTK4 window, pages, dialogs, and restrained CSS
+internal/uistate/        asynchronous desktop session state machine
+internal/config/         non-secret local desktop preferences
+internal/usbdev/         read-only Linux sysfs USB descriptors
 internal/dllapi/         DLL error mapping shared with the cgo bridge
-internal/vaultkey/       protocol client, typed API, validation, limits
+pkg/vaultkey/            protocol client, typed API, validation, limits
+pkg/session/             long-lived session protocol engine
 internal/transport/      Linux/macOS termios, Windows DCB, port discovery
 internal/prompt/         hidden terminal input and confirmation
 test/integration/        PTY simulator and end-to-end checks (test-only)
-ui/index.html            single-file sample UI (demo + WebView2 host bridge)
-ui/README.md             sample UI modes, host contract, and limits
+tools/firmware-sim/      host adapters and launcher for real firmware sources
+docs/FIRMWARE_SIMULATOR.md  simulator architecture, usage, and limitations
+ui/index.html            legacy non-runtime layout sample
 docs/TEST_REPORT.md      verification record and gaps
 docs/WINDOWS_AGENT_HANDOFF.md  brief for the Windows UI/session implementation
 docs/DLL_BUILD_NOTES.md  DLL prototype build failures and reproduction
@@ -416,7 +473,9 @@ scripts/reproduce-dll-build.sh  reproduces the DLL build and its failures
 - **Physical hardware was not available.** USB enumeration, CDC/HID composite
   behavior, real RTC/storage faults, and the on-device authorization UI were
   not exercised against a rev-D board.
-- The app cannot display or export existing secrets, by design and by protocol.
+- The app cannot display or export secrets from a physical VaultKey, by design
+  and by protocol. Only the explicit host simulator exposes temporary test
+  values.
 - The five-minute authorization window is enforced by the device; the app does
   not extend it.
 - Credential updates are full replacements. There is no partial field update.

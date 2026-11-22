@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=VaultKey Companion
+Comment=Manage an authorized VaultKey security device
+Exec=vaultkey-companion
+Icon=security-high
+Terminal=false
+Categories=System;Security;
+Keywords=VaultKey;password;credential;TOTP;security;
+StartupNotify=true
+DBusActivatable=false

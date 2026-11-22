@@ -54,12 +54,14 @@ func (s State) DeviceOpen() bool {
 
 // Snapshot is an immutable view of the session state for the GTK thread.
 type Snapshot struct {
-	State  State
-	Port   string
-	Ports  []string
-	USB    usbdev.Info
-	Hello  vaultkey.Hello
-	Status vaultkey.Status
+	State         State
+	Disconnecting bool
+	Simulated     bool
+	Port          string
+	Ports         []string
+	USB           usbdev.Info
+	Hello         vaultkey.Hello
+	Status        vaultkey.Status
 
 	HasHello  bool
 	HasStatus bool

@@ -2,6 +2,8 @@
 package ui
 
 import (
+	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,7 +25,13 @@ type Build struct {
 
 // Run starts the GTK application and returns its process exit status.
 func Run(arguments []string, build Build) int {
-	application := gtk.NewApplication(applicationID, gio.ApplicationFlagsNone)
+	id := applicationID
+	if strings.TrimSpace(os.Getenv("VAULTKEY_SIMULATOR_PORT")) != "" {
+		// Keep an explicit simulator launch independent from a normal running
+		// instance, which must never acquire simulator state by activation.
+		id += ".Simulator"
+	}
+	application := gtk.NewApplication(id, gio.ApplicationFlagsNone)
 	frontend := &frontend{
 		application: application,
 		build:       build,
@@ -53,9 +61,11 @@ type frontend struct {
 
 	statusIcon  *gtk.Image
 	statusLabel *gtk.Label
+	simBanner   *gtk.Box
 
 	controller *uistate.Controller
 	settings   config.Settings
+	lastState  uistate.State
 
 	closeOnce sync.Once
 }
@@ -68,15 +78,11 @@ func (f *frontend) activate() {
 
 	settings, settingsErr := config.Load()
 	f.settings = settings
+	simulatorPort := strings.TrimSpace(os.Getenv("VAULTKEY_SIMULATOR_PORT"))
 
 	provider := gtk.NewCSSProvider()
 	provider.LoadFromData(themeCSS)
-	if display := f.application.ActiveWindow(); display != nil {
-		// There is no window on the first activation. This branch is useful
-		// for subsequent activation paths but the default display below is
-		// the normal case.
-		gtk.StyleContextAddProviderForDisplay(display.Display(), provider, gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-	} else if display := defaultDisplay(); display != nil {
+	if display := defaultDisplay(); display != nil {
 		gtk.StyleContextAddProviderForDisplay(display, provider, gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 	}
 
@@ -87,10 +93,11 @@ func (f *frontend) activate() {
 	window.SetSizeRequest(840, 560)
 
 	f.controller = uistate.New(uistate.Options{
-		Post: func(fn func()) { glib.IdleAdd(fn) },
+		Post:             func(fn func()) { glib.IdleAdd(fn) },
 		Version:          f.build.Version,
 		Commit:           f.build.Commit,
 		BuildDate:        f.build.BuildDate,
+		SimulatorPort:    simulatorPort,
 		Timeout:          6 * time.Second,
 		DiscoveryTimeout: 15 * time.Second,
 	})
@@ -114,7 +121,9 @@ func (f *frontend) activate() {
 		return true
 	})
 
-	window.Present()
+	if settingsErr != nil || !settings.StartMinimized || simulatorPort != "" {
+		window.Present()
+	}
 	if settingsErr != nil {
 		showError(&window.Window, "Could not load application settings", settingsErr)
 	}
@@ -191,7 +200,25 @@ func (f *frontend) buildMainLayout() *gtk.Box {
 	stack.SetVhomogeneous(false)
 	stack.SetTransitionType(gtk.StackTransitionTypeNone)
 
-	f.pages["overview"] = newOverviewPage(f.controller)
+	content := gtk.NewBox(gtk.OrientationVertical, 0)
+	content.SetHExpand(true)
+	content.SetVExpand(true)
+	f.simBanner = gtk.NewBox(gtk.OrientationHorizontal, 8)
+	f.simBanner.AddCSSClass("simulation-banner")
+	f.simBanner.SetVisible(false)
+	warning := iconImage("dialog-warning-symbolic", "dialog-information-symbolic")
+	warning.AddCSSClass("warning")
+	f.simBanner.Append(warning)
+	simText := label(
+		"SIMULATED DEVICE — firmware-backed host process; data is temporary and no hardware security is present.",
+		"simulation-text",
+	)
+	simText.SetWrap(true)
+	f.simBanner.Append(simText)
+	content.Append(f.simBanner)
+	content.Append(stack)
+
+	f.pages["overview"] = newOverviewPage(f.controller, &f.window.Window)
 	f.pages["vault"] = newVaultPage(f.controller, &f.window.Window)
 	f.pages["authenticator"] = newAuthenticatorPage(f.controller, &f.window.Window)
 	f.pages["usb"] = newUSBPage(f.controller)
@@ -208,7 +235,7 @@ func (f *frontend) buildMainLayout() *gtk.Box {
 	navigation.SelectRow(navigation.RowAtIndex(0))
 
 	root.Append(navigation)
-	root.Append(stack)
+	root.Append(content)
 	return root
 }
 
@@ -247,7 +274,7 @@ func (f *frontend) update(snapshot uistate.Snapshot) {
 	}
 
 	name, fallback := statusIconName(snapshot.State)
-	if display := f.window.Display(); display != nil {
+	if display := defaultDisplay(); display != nil {
 		theme := gtk.IconThemeGetForDisplay(display)
 		if theme != nil && !theme.HasIcon(name) {
 			name = fallback
@@ -260,8 +287,23 @@ func (f *frontend) update(snapshot uistate.Snapshot) {
 	} {
 		f.statusIcon.RemoveCSSClass(class)
 	}
-	f.statusIcon.AddCSSClass(iconClass(snapshot.State))
-	f.statusLabel.SetLabel(snapshot.State.String())
+	if snapshot.Disconnecting || (snapshot.Simulated && snapshot.State != uistate.Error) {
+		f.statusIcon.AddCSSClass("status-icon-warning")
+	} else {
+		f.statusIcon.AddCSSClass(iconClass(snapshot.State))
+	}
+	if snapshot.Disconnecting {
+		f.statusLabel.SetLabel("Disconnecting")
+	} else if snapshot.Simulated {
+		f.statusLabel.SetLabel("SIMULATED · " + snapshot.State.String())
+	} else {
+		f.statusLabel.SetLabel(snapshot.State.String())
+	}
+	f.simBanner.SetVisible(snapshot.Simulated)
+	if snapshot.State == uistate.Authenticated && f.lastState != uistate.Authenticated {
+		f.controller.RefreshList("")
+	}
+	f.lastState = snapshot.State
 
 	for _, page := range f.pages {
 		page.Update(snapshot)

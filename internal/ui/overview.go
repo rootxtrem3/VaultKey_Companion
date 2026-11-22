@@ -10,6 +10,7 @@ import (
 type overviewPage struct {
 	root       *gtk.Box
 	controller *uistate.Controller
+	parent     *gtk.Window
 
 	device  *fieldGrid
 	usb     *fieldGrid
@@ -25,8 +26,8 @@ type overviewPage struct {
 	snap    uistate.Snapshot
 }
 
-func newOverviewPage(controller *uistate.Controller) *overviewPage {
-	page := &overviewPage{controller: controller}
+func newOverviewPage(controller *uistate.Controller, parent *gtk.Window) *overviewPage {
+	page := &overviewPage{controller: controller, parent: parent}
 	root := gtk.NewBox(gtk.OrientationVertical, 0)
 	root.AddCSSClass("page")
 	page.root = root
@@ -42,7 +43,16 @@ func newOverviewPage(controller *uistate.Controller) *overviewPage {
 
 	page.lock = gtk.NewButtonWithLabel("Lock")
 	page.lock.SetTooltipText("Lock the vault on the device")
-	page.lock.ConnectClicked(controller.Lock)
+	page.lock.ConnectClicked(func() {
+		confirm(
+			page.parent,
+			"Lock the VaultKey?",
+			"This locks the vault immediately and revokes the active CDC authorization.",
+			"Lock",
+			false,
+			controller.Lock,
+		)
+	})
 	actions.Append(page.lock)
 
 	page.connect = gtk.NewButtonWithLabel("Connect")
@@ -74,8 +84,16 @@ func newOverviewPage(controller *uistate.Controller) *overviewPage {
 	page.errorMessage.SetWrap(true)
 	page.errorHint = label("", "page-subtitle")
 	page.errorHint.SetWrap(true)
+	errorDetails := gtk.NewButtonWithLabel("Details")
+	errorDetails.SetHAlign(gtk.AlignStart)
+	errorDetails.ConnectClicked(func() {
+		if page.snap.Error != nil {
+			showErrorInfo(page.parent, "VaultKey connection error", *page.snap.Error)
+		}
+	})
 	page.errorBox.Append(page.errorMessage)
 	page.errorBox.Append(page.errorHint)
+	page.errorBox.Append(errorDetails)
 	page.errorBox.SetVisible(false)
 	content.Append(page.errorBox)
 
@@ -200,6 +218,13 @@ func (p *overviewPage) Update(snapshot uistate.Snapshot) {
 }
 
 func (p *overviewPage) updateActions(snapshot uistate.Snapshot) {
+	if snapshot.Disconnecting {
+		p.lock.SetVisible(false)
+		p.connect.SetLabel("Disconnecting…")
+		p.connect.SetSensitive(false)
+		p.connect.SetVisible(true)
+		return
+	}
 	p.lock.SetVisible(snapshot.State.DeviceOpen() && snapshot.State != uistate.Locked)
 	p.lock.SetSensitive(snapshot.State == uistate.Authenticated)
 

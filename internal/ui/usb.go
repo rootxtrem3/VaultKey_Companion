@@ -13,10 +13,15 @@ type usbPage struct {
 	controller *uistate.Controller
 	fields     *fieldGrid
 
-	connect *gtk.Button
-	refresh *gtk.Button
-	notice  *gtk.Box
-	snap    uistate.Snapshot
+	connect       *gtk.Button
+	refresh       *gtk.Button
+	ports         *gtk.DropDown
+	model         *gtk.StringList
+	portLen       int
+	portList      []string
+	updatingPorts bool
+	notice        *gtk.Box
+	snap          uistate.Snapshot
 }
 
 func newUSBPage(controller *uistate.Controller) *usbPage {
@@ -33,6 +38,17 @@ func newUSBPage(controller *uistate.Controller) *usbPage {
 	page.refresh.SetTooltipText("Rescan USB and refresh device status")
 	page.refresh.ConnectClicked(controller.Refresh)
 	actions.Append(page.refresh)
+	page.model = gtk.NewStringList([]string{"No USB device"})
+	page.portLen = 1
+	page.ports = gtk.NewDropDown(page.model, nil)
+	page.ports.SetSizeRequest(180, -1)
+	page.ports.SetTooltipText("Select a detected USB serial port")
+	page.ports.Connect("notify::selected", func() {
+		if !page.updatingPorts {
+			controller.SelectPort(page.selectedPort())
+		}
+	})
+	actions.Append(page.ports)
 
 	page.connect = gtk.NewButtonWithLabel("Connect")
 	page.connect.AddCSSClass("primary")
@@ -40,7 +56,7 @@ func newUSBPage(controller *uistate.Controller) *usbPage {
 		if page.snap.State.DeviceOpen() {
 			controller.Disconnect()
 		} else {
-			controller.Connect(page.snap.Port)
+			controller.Connect(page.selectedPort())
 		}
 	})
 	actions.Append(page.connect)
@@ -118,7 +134,8 @@ func (p *usbPage) mergeFields(fields *fieldGrid) {
 
 func (p *usbPage) Update(snapshot uistate.Snapshot) {
 	p.snap = snapshot
-	detected := snapshot.State != uistate.Disconnected || snapshot.USB.Found || len(snapshot.Ports) > 0
+	p.updatePorts(snapshot)
+	detected := snapshot.USB.Found || len(snapshot.Ports) > 0
 	p.fields.set("usb", yesNo(detected))
 	if detected {
 		p.fields.setClass("usb", "success")
@@ -182,7 +199,61 @@ func (p *usbPage) Update(snapshot uistate.Snapshot) {
 	p.updateAction(snapshot)
 }
 
+func (p *usbPage) updatePorts(snapshot uistate.Snapshot) {
+	p.updatingPorts = true
+	defer func() { p.updatingPorts = false }()
+	values := snapshot.Ports
+	if len(values) == 0 {
+		values = []string{"No USB device"}
+	}
+	changed := !equalStrings(values, p.portList)
+	if changed {
+		p.model.Splice(0, uint(p.portLen), values)
+		p.portLen = len(values)
+		p.portList = append(p.portList[:0], values...)
+	}
+	p.ports.SetSensitive(len(snapshot.Ports) > 0 && !snapshot.State.DeviceOpen() &&
+		snapshot.State != uistate.Connecting && !snapshot.Disconnecting)
+
+	if changed || snapshot.State.DeviceOpen() || snapshot.State == uistate.Connecting {
+		selected := uint(0)
+		for index, port := range snapshot.Ports {
+			if port == snapshot.Port {
+				selected = uint(index)
+				break
+			}
+		}
+		p.ports.SetSelected(selected)
+	}
+}
+
+func (p *usbPage) selectedPort() string {
+	index := int(p.ports.Selected())
+	if index >= 0 && index < len(p.snap.Ports) {
+		return p.snap.Ports[index]
+	}
+	return p.snap.Port
+}
+
+func equalStrings(left, right []string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for index := range left {
+		if left[index] != right[index] {
+			return false
+		}
+	}
+	return true
+}
+
 func (p *usbPage) updateAction(snapshot uistate.Snapshot) {
+	if snapshot.Disconnecting {
+		p.connect.SetLabel("Disconnecting…")
+		p.connect.SetSensitive(false)
+		p.connect.SetVisible(true)
+		return
+	}
 	switch snapshot.State {
 	case uistate.Connecting:
 		p.connect.SetLabel("Connecting…")

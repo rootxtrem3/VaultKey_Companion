@@ -6,6 +6,8 @@ package uistate
 import (
 	"context"
 	"errors"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,6 +20,11 @@ import (
 
 var errNoDevice = errors.New("uistate: no device connection")
 
+type simulatorReader interface {
+	SimulatorCredential(context.Context, uint32) (vaultkey.SimulatorCredentialDetail, error)
+	SimulatorTOTP(context.Context, uint32) (vaultkey.SimulatorTOTPDetail, error)
+}
+
 // Options configures a Controller.
 type Options struct {
 	// Post runs fn on the UI thread. The GTK entry point supplies
@@ -27,6 +34,10 @@ type Options struct {
 	Version   string
 	Commit    string
 	BuildDate string
+
+	// SimulatorPort is an explicit development-only PTY. It is never inferred
+	// or enabled automatically and remains visibly marked in every snapshot.
+	SimulatorPort string
 
 	Timeout          time.Duration
 	DiscoveryTimeout time.Duration
@@ -41,9 +52,12 @@ type Controller struct {
 	listener func(Snapshot)
 	closed   bool
 	started  bool
+	closing  bool
 	epoch    uint64
 	listSeq  uint64
 	watch    context.CancelFunc
+	session  context.Context
+	cancel   context.CancelFunc
 
 	// opMu guards device and is held for every device call, so serial I/O
 	// never interleaves between connect, watch, and user actions.
@@ -53,6 +67,7 @@ type Controller struct {
 
 // New creates a controller in the disconnected state.
 func New(opts Options) *Controller {
+	opts.SimulatorPort = strings.TrimSpace(opts.SimulatorPort)
 	if opts.Post == nil {
 		opts.Post = func(fn func()) { fn() }
 	}
@@ -92,6 +107,14 @@ func (c *Controller) Start() {
 // Scan refreshes the list of candidate USB serial ports through sysfs.
 func (c *Controller) Scan() {
 	ports, err := transport.Candidates()
+	if c.opts.SimulatorPort != "" {
+		if _, statErr := os.Stat(c.opts.SimulatorPort); statErr == nil &&
+			!contains(ports, c.opts.SimulatorPort) {
+			// Explicit simulator mode selects the simulator first even when a
+			// physical serial device is also attached.
+			ports = append([]string{c.opts.SimulatorPort}, ports...)
+		}
+	}
 	c.update(func(s *Snapshot) {
 		s.Ports = ports
 		switch s.State {
@@ -101,15 +124,18 @@ func (c *Controller) Scan() {
 					s.Port = ports[0]
 				}
 				s.State = USBDetected
-				s.USB = usbdev.Describe(s.Port)
+				s.Simulated = c.isSimulatorPort(s.Port)
+				s.USB = c.describePort(s.Port)
 			} else {
 				s.State = Disconnected
 				s.Port = ""
+				s.Simulated = false
 				s.USB = usbdev.Info{}
 			}
 		default:
 			if s.Port != "" {
-				s.USB = usbdev.Describe(s.Port)
+				s.Simulated = c.isSimulatorPort(s.Port)
+				s.USB = c.describePort(s.Port)
 			}
 		}
 		if err != nil {
@@ -119,11 +145,30 @@ func (c *Controller) Scan() {
 	})
 }
 
+// SelectPort changes the inactive USB candidate shown by the UI. It never
+// opens the serial port and is ignored while a session is active.
+func (c *Controller) SelectPort(port string) {
+	c.mu.Lock()
+	allowed := !c.closed && !c.closing && !c.snap.State.DeviceOpen() &&
+		c.snap.State != Connecting && contains(c.snap.Ports, port)
+	c.mu.Unlock()
+	if !allowed {
+		return
+	}
+	c.update(func(s *Snapshot) {
+		s.Port = port
+		s.Simulated = c.isSimulatorPort(port)
+		s.USB = c.describePort(port)
+		s.State = USBDetected
+		s.Error = nil
+	})
+}
+
 // Connect opens the selected port and reads identity and status. It never
 // retries automatically.
 func (c *Controller) Connect(port string) {
 	c.mu.Lock()
-	if c.closed || c.snap.State == Connecting || c.snap.State.DeviceOpen() {
+	if c.closed || c.closing || c.snap.State == Connecting || c.snap.State.DeviceOpen() {
 		c.mu.Unlock()
 		return
 	}
@@ -146,8 +191,9 @@ func (c *Controller) Connect(port string) {
 	c.update(func(s *Snapshot) {
 		s.State = Connecting
 		s.Port = port
+		s.Simulated = c.isSimulatorPort(port)
 		s.Error = nil
-		s.USB = usbdev.Describe(port)
+		s.USB = c.describePort(port)
 		s.Hello = vaultkey.Hello{}
 		s.HasHello = false
 		s.Status = vaultkey.Status{}
@@ -180,11 +226,17 @@ func (c *Controller) open(epoch uint64, port string) {
 	}
 
 	c.opMu.Lock()
-	if !c.currentLocked(epoch) {
+	c.mu.Lock()
+	if c.closed || c.epoch != epoch {
+		c.mu.Unlock()
 		c.opMu.Unlock()
 		_ = device.Close()
 		return
 	}
+	sessionCtx, sessionCancel := context.WithCancel(context.Background())
+	c.session = sessionCtx
+	c.cancel = sessionCancel
+	c.mu.Unlock()
 	c.device = device
 	c.opMu.Unlock()
 
@@ -208,10 +260,7 @@ func (c *Controller) open(epoch uint64, port string) {
 			return
 		}
 		if statusErr == nil {
-			s.Status = status
-			s.HasStatus = true
-			s.StatusAt = time.Now()
-			s.State = deriveState(status, nil)
+			applyStatus(s, status)
 		} else {
 			info := apperr.Classify(statusErr)
 			s.Error = &info
@@ -227,48 +276,72 @@ func (c *Controller) connectFailed(epoch uint64, port string, err error) {
 	c.updateIf(epoch, func(s *Snapshot) {
 		s.State = Error
 		s.Port = port
-		s.USB = usbdev.Describe(port)
+		s.Simulated = c.isSimulatorPort(port)
+		s.USB = c.describePort(port)
 		s.Error = &info
 	})
 }
 
-// Disconnect closes the device explicitly. Closing the port drops DTR and
-// revokes the firmware's temporary CDC authorization.
+// Disconnect closes the device explicitly. It returns immediately so a slow
+// serial operation can never block the GTK main loop. Closing the port drops
+// DTR and revokes the firmware's temporary CDC authorization.
 func (c *Controller) Disconnect() {
 	c.mu.Lock()
-	if c.closed {
+	if c.closed || c.closing {
 		c.mu.Unlock()
 		return
 	}
+	c.closing = true
 	c.epoch++
+	cancel := c.cancel
+	c.cancel = nil
+	c.session = nil
 	c.mu.Unlock()
-
-	c.stopWatch()
-	c.opMu.Lock()
-	device := c.device
-	c.device = nil
-	c.opMu.Unlock()
-	if device != nil {
-		_ = device.Close()
+	if cancel != nil {
+		cancel()
 	}
 
+	c.stopWatch()
 	c.update(func(s *Snapshot) {
-		s.State = Disconnected
-		s.Hello = vaultkey.Hello{}
-		s.HasHello = false
-		s.Status = vaultkey.Status{}
-		s.HasStatus = false
-		s.Clock = vaultkey.Clock{}
-		s.HasClock = false
-		s.ClockErr = ""
-		s.Credentials = nil
-		s.TOTP = nil
-		s.CredentialTotal = 0
-		s.TOTPTotal = 0
-		s.Listing = false
-		s.Error = nil
+		s.Disconnecting = true
 	})
-	c.Scan()
+
+	go func() {
+		c.opMu.Lock()
+		device := c.device
+		c.device = nil
+		if device != nil {
+			_ = device.Close()
+		}
+		c.opMu.Unlock()
+
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return
+		}
+		c.closing = false
+		c.mu.Unlock()
+		c.update(func(s *Snapshot) {
+			s.State = Disconnected
+			s.Disconnecting = false
+			s.Hello = vaultkey.Hello{}
+			s.HasHello = false
+			s.Status = vaultkey.Status{}
+			s.HasStatus = false
+			s.Clock = vaultkey.Clock{}
+			s.HasClock = false
+			s.ClockErr = ""
+			s.Credentials = nil
+			s.TOTP = nil
+			s.CredentialTotal = 0
+			s.TOTPTotal = 0
+			s.ListRevision++
+			s.Listing = false
+			s.Error = nil
+		})
+		c.Scan()
+	}()
 }
 
 // Refresh scans USB state and, when open, refreshes status and clock.
@@ -288,18 +361,15 @@ func (c *Controller) Refresh() {
 				c.disconnectWithError(epoch, err)
 				return
 			}
-			c.update(func(s *Snapshot) {
+			c.updateIf(epoch, func(s *Snapshot) {
 				info := apperr.Classify(err)
 				s.Error = &info
 			})
 			return
 		}
 		c.updateIf(epoch, func(s *Snapshot) {
-			s.Status = status
-			s.HasStatus = true
-			s.StatusAt = time.Now()
+			applyStatus(s, status)
 			s.Error = nil
-			s.State = deriveState(status, nil)
 		})
 		c.readClock(epoch)
 	}()
@@ -331,7 +401,7 @@ func (c *Controller) RefreshList(query string) {
 
 	c.update(func(s *Snapshot) { s.Listing = true })
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := c.operationContext(30 * time.Second)
 		defer cancel()
 		result, err := c.readList(ctx, query)
 
@@ -354,6 +424,7 @@ func (c *Controller) RefreshList(query string) {
 			s.CredentialTotal = result.CredentialTotal
 			s.TOTPTotal = result.TOTPTotal
 			s.ListRevision++
+			s.Error = nil
 		})
 	}()
 }
@@ -368,7 +439,7 @@ func (c *Controller) Lock() {
 			return device.Lock(ctx)
 		})
 		if err != nil {
-			c.update(func(s *Snapshot) {
+			c.updateIf(epoch, func(s *Snapshot) {
 				info := apperr.Classify(err)
 				s.Error = &info
 			})
@@ -377,6 +448,7 @@ func (c *Controller) Lock() {
 		c.updateIf(epoch, func(s *Snapshot) {
 			s.State = Locked
 			s.Status.Locked = true
+			clearEntryLabels(s)
 		})
 	}()
 }
@@ -384,41 +456,131 @@ func (c *Controller) Lock() {
 // AddCredential stores a complete credential. The firmware has no partial
 // update, so every field is sent.
 func (c *Controller) AddCredential(input vaultkey.CredentialInput, done func(error)) {
+	c.mu.Lock()
+	epoch := c.epoch
+	c.mu.Unlock()
 	go func() {
 		err := c.useDevice(func(ctx context.Context, device session.Device) error {
 			_, err := device.AddCredential(ctx, input)
 			return err
 		})
-		c.finish(done, err)
+		c.finishIf(epoch, done, err)
 		if err == nil {
-			c.refreshAfterMutation()
+			c.refreshAfterMutationIf(epoch)
+		}
+	}()
+}
+
+// UpdateCredential replaces every field of an existing credential. The GTK
+// UI enables this only when explicit simulator readback supplied all fields;
+// physical protocol-v1 entries cannot be edited safely from partial data.
+func (c *Controller) UpdateCredential(
+	id uint32,
+	input vaultkey.CredentialInput,
+	done func(error),
+) {
+	c.mu.Lock()
+	epoch := c.epoch
+	c.mu.Unlock()
+	go func() {
+		err := c.useDevice(func(ctx context.Context, device session.Device) error {
+			_, err := device.UpdateCredential(ctx, id, input)
+			return err
+		})
+		c.finishIf(epoch, done, err)
+		if err == nil {
+			c.refreshAfterMutationIf(epoch)
 		}
 	}()
 }
 
 // AddTOTP stores a TOTP URI.
 func (c *Controller) AddTOTP(uri string, done func(error)) {
+	c.mu.Lock()
+	epoch := c.epoch
+	c.mu.Unlock()
 	go func() {
 		err := c.useDevice(func(ctx context.Context, device session.Device) error {
 			_, err := device.AddTOTP(ctx, uri)
 			return err
 		})
-		c.finish(done, err)
+		c.finishIf(epoch, done, err)
 		if err == nil {
-			c.refreshAfterMutation()
+			c.refreshAfterMutationIf(epoch)
+		}
+	}()
+}
+
+// ReadSimulatorCredential retrieves temporary test data from the explicit host
+// simulator. It is unavailable for every physical-device snapshot.
+func (c *Controller) ReadSimulatorCredential(
+	id uint32,
+	done func(vaultkey.SimulatorCredentialDetail, error),
+) {
+	epoch, allowed := c.simulatorRequestAllowed()
+	if !allowed {
+		c.postSimulatorCredential(done, vaultkey.SimulatorCredentialDetail{},
+			&vaultkey.RequestError{Message: "simulator credential access is unavailable"})
+		return
+	}
+	go func() {
+		var detail vaultkey.SimulatorCredentialDetail
+		err := c.useDevice(func(ctx context.Context, device session.Device) error {
+			reader, ok := device.(simulatorReader)
+			if !ok {
+				return &vaultkey.RequestError{Message: "connected device has no simulator extension"}
+			}
+			var err error
+			detail, err = reader.SimulatorCredential(ctx, id)
+			return err
+		})
+		if c.currentSimulator(epoch) {
+			c.postSimulatorCredential(done, detail, err)
+		}
+	}()
+}
+
+// ReadSimulatorTOTP retrieves temporary test TOTP material and a code generated
+// by the real firmware TOTP manager in the host simulator.
+func (c *Controller) ReadSimulatorTOTP(
+	id uint32,
+	done func(vaultkey.SimulatorTOTPDetail, error),
+) {
+	epoch, allowed := c.simulatorRequestAllowed()
+	if !allowed {
+		c.postSimulatorTOTP(done, vaultkey.SimulatorTOTPDetail{},
+			&vaultkey.RequestError{Message: "simulator authenticator access is unavailable"})
+		return
+	}
+	go func() {
+		var detail vaultkey.SimulatorTOTPDetail
+		err := c.useDevice(func(ctx context.Context, device session.Device) error {
+			reader, ok := device.(simulatorReader)
+			if !ok {
+				return &vaultkey.RequestError{Message: "connected device has no simulator extension"}
+			}
+			var err error
+			detail, err = reader.SimulatorTOTP(ctx, id)
+			return err
+		})
+		if c.currentSimulator(epoch) {
+			c.postSimulatorTOTP(done, detail, err)
 		}
 	}()
 }
 
 // Delete removes one credential or TOTP entry.
 func (c *Controller) Delete(entryType vaultkey.EntryType, id uint32, done func(error)) {
+	c.mu.Lock()
+	epoch := c.epoch
+	c.mu.Unlock()
 	go func() {
 		err := c.useDevice(func(ctx context.Context, device session.Device) error {
 			return device.Delete(ctx, entryType, id)
 		})
-		c.finish(done, err)
+		c.finishIf(epoch, done, err)
 		if err == nil {
-			c.refreshAfterMutation()
+			c.refreshAfterMutationIf(epoch)
 		}
 	}()
 }
@@ -426,6 +588,9 @@ func (c *Controller) Delete(entryType vaultkey.EntryType, id uint32, done func(e
 // SynchronizeClock writes the host UTC time to the device and verifies it.
 func (c *Controller) SynchronizeClock(done func(error)) {
 	now := time.Now().UTC()
+	c.mu.Lock()
+	epoch := c.epoch
+	c.mu.Unlock()
 	go func() {
 		var clock vaultkey.Clock
 		err := c.useDevice(func(ctx context.Context, device session.Device) error {
@@ -434,7 +599,7 @@ func (c *Controller) SynchronizeClock(done func(error)) {
 			return err
 		})
 		if err == nil {
-			c.update(func(s *Snapshot) {
+			c.updateIf(epoch, func(s *Snapshot) {
 				clock.UTC = true
 				s.Clock = clock
 				s.HasClock = true
@@ -442,7 +607,7 @@ func (c *Controller) SynchronizeClock(done func(error)) {
 				s.Error = nil
 			})
 		}
-		c.finish(done, err)
+		c.finishIf(epoch, done, err)
 	}()
 }
 
@@ -455,7 +620,13 @@ func (c *Controller) Close() {
 	}
 	c.closed = true
 	c.epoch++
+	cancel := c.cancel
+	c.cancel = nil
+	c.session = nil
 	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 
 	c.stopWatch()
 	c.opMu.Lock()
@@ -466,8 +637,10 @@ func (c *Controller) Close() {
 		_ = device.Close()
 	}
 }
-
-func (c *Controller) refreshAfterMutation() {
+func (c *Controller) refreshAfterMutationIf(epoch uint64) {
+	if !c.current(epoch) {
+		return
+	}
 	c.Refresh()
 	c.RefreshList("")
 }
@@ -522,10 +695,7 @@ func (c *Controller) watchStatus(epoch uint64) bool {
 		return true
 	}
 	c.updateIf(epoch, func(s *Snapshot) {
-		s.Status = status
-		s.HasStatus = true
-		s.StatusAt = time.Now()
-		s.State = deriveState(status, nil)
+		applyStatus(s, status)
 	})
 	return true
 }
@@ -537,7 +707,13 @@ func (c *Controller) disconnectWithError(epoch uint64, cause error) {
 		return
 	}
 	c.epoch++
+	cancel := c.cancel
+	c.cancel = nil
+	c.session = nil
 	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 
 	c.stopWatch()
 	c.opMu.Lock()
@@ -551,6 +727,7 @@ func (c *Controller) disconnectWithError(epoch uint64, cause error) {
 	info := apperr.Classify(cause)
 	c.update(func(s *Snapshot) {
 		s.State = Disconnected
+		s.Disconnecting = false
 		s.Hello = vaultkey.Hello{}
 		s.HasHello = false
 		s.Status = vaultkey.Status{}
@@ -562,6 +739,7 @@ func (c *Controller) disconnectWithError(epoch uint64, cause error) {
 		s.TOTP = nil
 		s.CredentialTotal = 0
 		s.TOTPTotal = 0
+		s.ListRevision++
 		s.Listing = false
 		s.Error = &info
 	})
@@ -599,7 +777,7 @@ func (c *Controller) readClock(epoch uint64) {
 
 func (c *Controller) readList(ctx context.Context, query string) (vaultkey.ServiceList, error) {
 	var result vaultkey.ServiceList
-	err := c.useDevice(func(inner context.Context, device session.Device) error {
+	err := c.useDeviceContext(ctx, func(inner context.Context, device session.Device) error {
 		var err error
 		result, err = device.ListAll(inner, query, c.opts.Timeout)
 		return err
@@ -608,27 +786,81 @@ func (c *Controller) readList(ctx context.Context, query string) (vaultkey.Servi
 }
 
 func (c *Controller) useDevice(fn func(context.Context, session.Device) error) error {
+	ctx, cancel := c.operationContext(c.opts.Timeout)
+	defer cancel()
+	return c.useDeviceContext(ctx, fn)
+}
+
+func (c *Controller) operationContext(timeout time.Duration) (context.Context, context.CancelFunc) {
+	c.mu.Lock()
+	base := c.session
+	c.mu.Unlock()
+	if base == nil {
+		base = context.Background()
+	}
+	return context.WithTimeout(base, timeout)
+}
+
+func (c *Controller) useDeviceContext(
+	ctx context.Context,
+	fn func(context.Context, session.Device) error,
+) error {
 	c.opMu.Lock()
 	defer c.opMu.Unlock()
 	if c.device == nil {
 		return errNoDevice
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), c.opts.Timeout)
-	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return fn(ctx, c.device)
 }
 
-func (c *Controller) finish(done func(error), err error) {
+func (c *Controller) finishIf(epoch uint64, done func(error), err error) {
 	if done == nil {
 		return
 	}
 	c.mu.Lock()
-	closed := c.closed
+	current := !c.closed && c.epoch == epoch
 	c.mu.Unlock()
-	if closed {
+	if !current {
 		return
 	}
 	c.opts.Post(func() { done(err) })
+}
+
+func (c *Controller) simulatorRequestAllowed() (uint64, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.epoch, !c.closed && !c.closing && c.snap.Simulated &&
+		c.snap.State == Authenticated
+}
+
+func (c *Controller) currentSimulator(epoch uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return !c.closed && !c.closing && c.epoch == epoch && c.snap.Simulated &&
+		c.snap.State == Authenticated
+}
+
+func (c *Controller) postSimulatorCredential(
+	done func(vaultkey.SimulatorCredentialDetail, error),
+	detail vaultkey.SimulatorCredentialDetail,
+	err error,
+) {
+	if done != nil {
+		c.opts.Post(func() { done(detail, err) })
+	}
+}
+
+func (c *Controller) postSimulatorTOTP(
+	done func(vaultkey.SimulatorTOTPDetail, error),
+	detail vaultkey.SimulatorTOTPDetail,
+	err error,
+) {
+	if done != nil {
+		c.opts.Post(func() { done(detail, err) })
+	}
 }
 
 func (c *Controller) setLocalError(message string) {
@@ -678,9 +910,6 @@ func (c *Controller) current(epoch uint64) bool {
 	return !c.closed && c.epoch == epoch
 }
 
-// currentLocked is current for callers that do not hold mu.
-func (c *Controller) currentLocked(epoch uint64) bool { return c.current(epoch) }
-
 func deriveState(status vaultkey.Status, err error) State {
 	if err != nil {
 		return Connected
@@ -692,6 +921,51 @@ func deriveState(status vaultkey.Status, err error) State {
 		return Authenticated
 	}
 	return Connected
+}
+
+func applyStatus(snapshot *Snapshot, status vaultkey.Status) {
+	previous := snapshot.State
+	next := deriveState(status, nil)
+	snapshot.Status = status
+	snapshot.HasStatus = true
+	snapshot.StatusAt = time.Now()
+	snapshot.State = next
+	if previous == Authenticated && next != Authenticated {
+		clearEntryLabels(snapshot)
+	}
+}
+
+func clearEntryLabels(snapshot *Snapshot) {
+	snapshot.Credentials = nil
+	snapshot.TOTP = nil
+	snapshot.CredentialTotal = 0
+	snapshot.TOTPTotal = 0
+	snapshot.Listing = false
+	snapshot.ListRevision++
+}
+
+func (c *Controller) isSimulatorPort(port string) bool {
+	return c.opts.SimulatorPort != "" && port == c.opts.SimulatorPort
+}
+
+func (c *Controller) describePort(port string) usbdev.Info {
+	if !c.isSimulatorPort(port) {
+		return usbdev.Describe(port)
+	}
+	return usbdev.Info{
+		Found:        true,
+		Port:         port,
+		VID:          "simulated",
+		PID:          "host",
+		Serial:       "temporary host process",
+		Manufacturer: "VaultKey firmware host simulator",
+		Product:      "SIMULATED VaultKey rev-D",
+		Interface:    "PTY (simulated CDC)",
+		Class:        "simulated",
+		SubClass:     "not applicable",
+		Protocol:     "VKCP v1 over PTY",
+		BusPath:      "host process",
+	}
 }
 
 func isConnectionLoss(err error) bool {

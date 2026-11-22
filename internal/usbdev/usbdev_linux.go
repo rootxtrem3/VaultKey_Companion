@@ -34,7 +34,7 @@ func Describe(port string) Info {
 		return info
 	}
 
-	interfaceDir, err := filepath.EvalSymlinks(
+	ttyDir, err := filepath.EvalSymlinks(
 		filepath.Join("/sys/class/tty", filepath.Base(port), "device"))
 	if err != nil {
 		return info
@@ -44,8 +44,12 @@ func Describe(port string) Info {
 	// (for example 1-1:1.0). Walk up a few levels and stop at the first
 	// directory that carries a USB device descriptor.
 	deviceDir := ""
-	current := interfaceDir
+	interfaceDir := ""
+	current := ttyDir
 	for range 4 {
+		if interfaceDir == "" && fileExists(filepath.Join(current, "bInterfaceClass")) {
+			interfaceDir = current
+		}
 		if fileExists(filepath.Join(current, "idVendor")) {
 			deviceDir = current
 			break
@@ -77,6 +81,9 @@ func Describe(port string) Info {
 }
 
 func readFile(dir, name string) string {
+	if dir == "" {
+		return ""
+	}
 	data, err := os.ReadFile(filepath.Join(dir, name))
 	if err != nil {
 		return ""

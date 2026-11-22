@@ -163,6 +163,14 @@ func yesNo(value bool) string {
 	return "No"
 }
 
+// copyText writes only after an explicit button action. Callers must never use
+// it for automatic selection or refresh behavior.
+func copyText(text string) {
+	if display := defaultDisplay(); display != nil {
+		display.Clipboard().SetText(text)
+	}
+}
+
 func describeUSB(info usbdev.Info) string {
 	switch {
 	case !info.Found:

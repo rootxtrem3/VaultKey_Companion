@@ -150,6 +150,12 @@ func (c *Client) readLoop() {
 		select {
 		case c.frames <- parsed:
 		case <-c.done:
+			// The port closed after a complete line was read. Hand the frame to
+			// a waiting request instead of dropping it on the close signal.
+			select {
+			case c.frames <- parsed:
+			default:
+			}
 			return
 		}
 	}
@@ -257,11 +263,11 @@ func (c *Client) Do(ctx context.Context, command string, fields map[string]any,
 			return nil, c.abort(command, mutating, err)
 		}
 	case <-c.done:
-		err := c.lastReadError()
-		if err == nil {
-			err = ErrClosed
+		// The port can close right after the device replies. If the request was
+		// fully written, keep going so the frame loop can deliver that reply.
+		if err := <-writeResult; err != nil {
+			return nil, c.abort(command, mutating, err)
 		}
-		return nil, c.abort(command, mutating, err)
 	case <-ctx.Done():
 		c.fail(ctx.Err())
 		return nil, c.abort(command, mutating, ctx.Err())
@@ -270,6 +276,15 @@ func (c *Client) Do(ctx context.Context, command string, fields map[string]any,
 	for {
 		select {
 		case <-c.done:
+			// A complete response can race the close signal: the reader queues
+			// the frame before it reports EOF. Prefer the frame, so a valid
+			// reply (or a mismatched-id protocol error) is never lost to a
+			// simultaneous disconnect.
+			select {
+			case received := <-c.frames:
+				return c.complete(command, id, received)
+			default:
+			}
 			err := c.lastReadError()
 			if err == nil {
 				err = ErrClosed
@@ -282,17 +297,21 @@ func (c *Client) Do(ctx context.Context, command string, fields map[string]any,
 			c.fail(ctx.Err())
 			return nil, c.abort(command, mutating, ctx.Err())
 		case received := <-c.frames:
-			if received.id != id {
-				c.fail(&ProtocolError{Message: "response id does not match request"})
-				return nil, &ProtocolError{Message: "response id does not match request"}
-			}
-			c.logf("<- %s ok=%t (%d bytes)", command, received.ok, len(received.raw))
-			if !received.ok {
-				return nil, &DeviceError{Code: received.code, Detail: received.detail}
-			}
-			return json.RawMessage(received.raw), nil
+			return c.complete(command, id, received)
 		}
 	}
+}
+
+func (c *Client) complete(command, id string, received frame) (json.RawMessage, error) {
+	if received.id != id {
+		c.fail(&ProtocolError{Message: "response id does not match request"})
+		return nil, &ProtocolError{Message: "response id does not match request"}
+	}
+	c.logf("<- %s ok=%t (%d bytes)", command, received.ok, len(received.raw))
+	if !received.ok {
+		return nil, &DeviceError{Code: received.code, Detail: received.detail}
+	}
+	return json.RawMessage(received.raw), nil
 }
 
 func (c *Client) abort(command string, mutating bool, cause error) error {

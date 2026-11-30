@@ -206,6 +206,18 @@ func TestMismatchedIDIsProtocolError(t *testing.T) {
 	}
 }
 
+func TestResponseSurvivesImmediateClose(t *testing.T) {
+	for i := 0; i < 100; i++ {
+		client := newPipeClient(t, func(reader *bufio.Reader, writer *bufio.Writer) {
+			respond(t, writer, readRequest(t, reader), map[string]any{"product": "VaultKey"})
+		})
+		if _, err := client.Hello(context.Background()); err != nil {
+			t.Fatalf("iteration %d: response lost to close: %v", i, err)
+		}
+		_ = client.Close()
+	}
+}
+
 func TestMalformedResponseIsProtocolError(t *testing.T) {
 	client := newPipeClient(t, func(reader *bufio.Reader, writer *bufio.Writer) {
 		_ = readRequest(t, reader)

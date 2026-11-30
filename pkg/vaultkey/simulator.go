@@ -2,17 +2,8 @@ package vaultkey
 
 import "context"
 
-// SimulatorCredentialDetail is returned only by the explicit host simulator.
-// Physical protocol-v1 devices never expose these fields.
-type SimulatorCredentialDetail struct {
-	ID        uint32 `json:"entry_id"`
-	Service   string `json:"service"`
-	Username  string `json:"username"`
-	Password  string `json:"password"`
-	URL       string `json:"url"`
-	Notes     string `json:"notes"`
-	CreatedAt int64  `json:"created_at"`
-}
+// SimulatorCredentialDetail is retained as a source-compatible alias.
+type SimulatorCredentialDetail = CredentialDetail
 
 // SimulatorTOTPDetail is returned only by the explicit host simulator.
 // Secret and Code contain temporary test data, never physical-device data.

@@ -77,8 +77,18 @@ type Snapshot struct {
 	TOTPTotal       uint32
 	ListRevision    uint64
 	Listing         bool
+	Activity        []ActivityEvent
 
 	Error *vaultkey.ErrorInfo
+}
+
+// ActivityEvent records a method name and result only. It never stores request
+// parameters, credential fields, TOTP URIs, or secret material.
+type ActivityEvent struct {
+	At     time.Time
+	Method string
+	OK     bool
+	Code   string
 }
 
 // clone copies slices so a snapshot can cross goroutines safely.
@@ -86,6 +96,7 @@ func (s Snapshot) clone() Snapshot {
 	s.Ports = append([]string(nil), s.Ports...)
 	s.Credentials = append([]vaultkey.CredentialSummary(nil), s.Credentials...)
 	s.TOTP = append([]vaultkey.TOTPSummary(nil), s.TOTP...)
+	s.Activity = append([]ActivityEvent(nil), s.Activity...)
 	if s.Error != nil {
 		errCopy := *s.Error
 		s.Error = &errCopy

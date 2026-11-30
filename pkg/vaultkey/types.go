@@ -43,6 +43,18 @@ type CredentialSummary struct {
 	Service string `json:"service"`
 }
 
+// CredentialDetail is returned only during an authorized provisioning window.
+// The caller must clear secret fields after the detail view is closed.
+type CredentialDetail struct {
+	ID        uint32 `json:"entry_id"`
+	Service   string `json:"service"`
+	Username  string `json:"username"`
+	Password  string `json:"password"`
+	URL       string `json:"url"`
+	Notes     string `json:"notes"`
+	CreatedAt int64  `json:"created_at"`
+}
+
 // TOTPSummary is a non-secret TOTP listing entry.
 type TOTPSummary struct {
 	ID      uint32 `json:"id"`

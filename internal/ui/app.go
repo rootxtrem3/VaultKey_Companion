@@ -50,22 +50,35 @@ type searchablePage interface {
 	FocusSearch()
 }
 
+type activatablePage interface{ Activate() }
+
 type frontend struct {
 	application *gtk.Application
 	build       Build
 
-	window     *gtk.ApplicationWindow
-	stack      *gtk.Stack
-	navigation *gtk.ListBox
-	pages      map[string]page
+	window               *gtk.ApplicationWindow
+	stack                *gtk.Stack
+	navigation           *gtk.ListBox
+	paned                *gtk.Paned
+	sidebar              *gtk.Box
+	brandMark            *gtk.Label
+	navLabels            []*gtk.Label
+	brandCopy            *gtk.Box
+	deviceCopy           *gtk.Box
+	sidebarStatus        *gtk.Label
+	collapseButton       *gtk.Button
+	sidebarCollapsed     bool
+	expandedSidebarWidth int
+	pages                map[string]page
 
 	statusIcon  *gtk.Image
 	statusLabel *gtk.Label
 	simBanner   *gtk.Box
 
-	controller *uistate.Controller
-	settings   config.Settings
-	lastState  uistate.State
+	controller   *uistate.Controller
+	settings     config.Settings
+	lastState    uistate.State
+	lastSnapshot uistate.Snapshot
 
 	closeOnce sync.Once
 }
@@ -81,7 +94,7 @@ func (f *frontend) activate() {
 	simulatorPort := strings.TrimSpace(os.Getenv("VAULTKEY_SIMULATOR_PORT"))
 
 	provider := gtk.NewCSSProvider()
-	provider.LoadFromData(themeCSS)
+	provider.LoadFromData(material3GTKCSS())
 	if display := defaultDisplay(); display != nil {
 		gtk.StyleContextAddProviderForDisplay(display, provider, gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 	}
@@ -89,8 +102,8 @@ func (f *frontend) activate() {
 	window := gtk.NewApplicationWindow(f.application)
 	f.window = window
 	window.SetTitle("VaultKey Companion")
-	window.SetDefaultSize(1120, 720)
-	window.SetSizeRequest(840, 560)
+	window.SetDefaultSize(1280, 820)
+	window.SetSizeRequest(480, 600)
 
 	f.controller = uistate.New(uistate.Options{
 		Post:             func(fn func()) { glib.IdleAdd(fn) },
@@ -105,7 +118,6 @@ func (f *frontend) activate() {
 	window.SetTitlebar(f.buildHeader())
 	window.SetChild(f.buildMainLayout())
 	f.installActions()
-
 	f.controller.SetListener(f.update)
 	window.ConnectCloseRequest(func() bool {
 		f.closeOnce.Do(func() {
@@ -157,13 +169,55 @@ func (f *frontend) buildHeader() *gtk.HeaderBar {
 
 func (f *frontend) buildMainLayout() *gtk.Box {
 	root := gtk.NewBox(gtk.OrientationHorizontal, 0)
+	paned := gtk.NewPaned(gtk.OrientationHorizontal)
+	f.paned = paned
+	paned.SetWideHandle(true)
+	paned.SetPosition(252)
+	paned.SetResizeStartChild(false)
+	paned.SetResizeEndChild(true)
+	paned.SetShrinkStartChild(false)
+	paned.SetShrinkEndChild(false)
+	f.expandedSidebarWidth = 252
+	sidebar := gtk.NewBox(gtk.OrientationVertical, 12)
+	f.sidebar = sidebar
+	sidebar.AddCSSClass("reference-sidebar")
+	// Keep the pane's minimum width smaller than its initial divider position
+	// so the user can resize the drawer by dragging the divider.
+	sidebar.SetSizeRequest(180, -1)
+
+	brand := gtk.NewBox(gtk.OrientationHorizontal, 9)
+	brand.AddCSSClass("sidebar-brand")
+	f.brandMark = label("VK", "brand-mark")
+	f.brandMark.SetHAlign(gtk.AlignCenter)
+	brand.Append(f.brandMark)
+	f.brandCopy = gtk.NewBox(gtk.OrientationVertical, 1)
+	f.brandCopy.Append(label("VaultKey", "brand-title"))
+	f.brandCopy.Append(label("HARDWARE COMPANION", "brand-subtitle"))
+	f.brandCopy.SetHExpand(true)
+	brand.Append(f.brandCopy)
+	f.collapseButton = gtk.NewButtonFromIconName("go-previous-symbolic")
+	f.collapseButton.SetHasFrame(false)
+	f.collapseButton.SetTooltipText("Collapse navigation")
+	f.collapseButton.ConnectClicked(f.toggleSidebar)
+	brand.Append(f.collapseButton)
+	sidebar.Append(brand)
+
+	deviceCard := gtk.NewBox(gtk.OrientationHorizontal, 9)
+	deviceCard.AddCSSClass("sidebar-device-card")
+	deviceCard.Append(iconImage("drive-removable-media-symbolic", "network-wired-symbolic"))
+	f.deviceCopy = gtk.NewBox(gtk.OrientationVertical, 2)
+	f.deviceCopy.Append(label("Device status", "sidebar-device-title"))
+	f.sidebarStatus = label("Not connected", "sidebar-device-status")
+	f.deviceCopy.Append(f.sidebarStatus)
+	deviceCard.Append(f.deviceCopy)
+	sidebar.Append(deviceCard)
 
 	navigation := gtk.NewListBox()
 	f.navigation = navigation
 	navigation.AddCSSClass("nav-rail")
 	navigation.SetSelectionMode(gtk.SelectionSingle)
 	navigation.SetActivateOnSingleClick(true)
-	navigation.SetSizeRequest(196, -1)
+	navigation.SetVExpand(true)
 
 	items := []struct {
 		name     string
@@ -172,9 +226,11 @@ func (f *frontend) buildMainLayout() *gtk.Box {
 		fallback string
 	}{
 		{"overview", "Overview", "view-grid-symbolic", "preferences-system-symbolic"},
-		{"vault", "Vault", "dialog-password-symbolic", "security-high-symbolic"},
-		{"authenticator", "Authenticator", "security-high-symbolic", "dialog-password-symbolic"},
-		{"usb", "USB", "drive-removable-media-symbolic", "network-wired-symbolic"},
+		{"vault", "Entries", "dialog-password-symbolic", "security-high-symbolic"},
+		{"add", "Add credential", "list-add-symbolic", "document-new-symbolic"},
+		{"authenticator", "TOTP", "security-high-symbolic", "dialog-password-symbolic"},
+		{"activity", "Activity", "utilities-system-monitor-symbolic", "view-list-symbolic"},
+		{"usb", "USB diagnostics", "drive-removable-media-symbolic", "network-wired-symbolic"},
 		{"settings", "Settings", "preferences-system-symbolic", "view-grid-symbolic"},
 	}
 
@@ -187,7 +243,10 @@ func (f *frontend) buildMainLayout() *gtk.Box {
 		image := iconImage(item.icon, item.fallback)
 		image.AddCSSClass("nav-icon")
 		box.Append(image)
-		box.Append(label(item.caption, ""))
+		caption := label(item.caption, "nav-label")
+		box.Append(caption)
+		f.navLabels = append(f.navLabels, caption)
+		row.SetTooltipText(item.caption)
 		row.SetChild(box)
 		navigation.Append(row)
 	}
@@ -223,20 +282,64 @@ func (f *frontend) buildMainLayout() *gtk.Box {
 	f.pages["authenticator"] = newAuthenticatorPage(f.controller, &f.window.Window)
 	f.pages["usb"] = newUSBPage(f.controller)
 	f.pages["settings"] = newSettingsPage(f.controller, &f.window.Window, f.settings)
+	f.pages["activity"] = newActivityPage(f.controller)
 	for _, item := range items {
-		stack.AddNamed(f.pages[item.name].Widget(), item.name)
+		// The Add credential row is an action that opens the vault's add
+		// dialog; it is not a page registered in the stack.
+		if pg, ok := f.pages[item.name]; ok {
+			stack.AddNamed(pg.Widget(), item.name)
+		}
 	}
 
 	navigation.ConnectRowSelected(func(row *gtk.ListBoxRow) {
 		if row != nil {
-			stack.SetVisibleChildName(row.Name())
+			name := row.Name()
+			if name == "add" {
+				stack.SetVisibleChildName("vault")
+				if target, ok := f.pages["vault"].(activatablePage); ok {
+					target.Activate()
+				}
+				return
+			}
+			stack.SetVisibleChildName(name)
 		}
 	})
 	navigation.SelectRow(navigation.RowAtIndex(0))
 
-	root.Append(navigation)
-	root.Append(content)
+	sidebar.Append(navigation)
+	paned.SetStartChild(sidebar)
+	paned.SetEndChild(content)
+	root.Append(paned)
 	return root
+}
+
+func (f *frontend) toggleSidebar() {
+	f.sidebarCollapsed = !f.sidebarCollapsed
+	if f.sidebarCollapsed {
+		if width := f.paned.Position(); width > 100 {
+			f.expandedSidebarWidth = width
+		}
+		f.sidebar.AddCSSClass("collapsed")
+		f.sidebar.SetSizeRequest(72, -1)
+		f.paned.SetPosition(72)
+		f.brandMark.SetVisible(false)
+		f.brandCopy.SetVisible(false)
+		f.deviceCopy.SetVisible(false)
+		f.collapseButton.SetIconName("go-next-symbolic")
+		f.collapseButton.SetTooltipText("Expand navigation")
+	} else {
+		f.sidebar.RemoveCSSClass("collapsed")
+		f.sidebar.SetSizeRequest(180, -1)
+		f.paned.SetPosition(f.expandedSidebarWidth)
+		f.brandMark.SetVisible(true)
+		f.brandCopy.SetVisible(true)
+		f.deviceCopy.SetVisible(true)
+		f.collapseButton.SetIconName("go-previous-symbolic")
+		f.collapseButton.SetTooltipText("Collapse navigation")
+	}
+	for _, caption := range f.navLabels {
+		caption.SetVisible(!f.sidebarCollapsed)
+	}
 }
 
 func (f *frontend) installActions() {
@@ -272,6 +375,7 @@ func (f *frontend) update(snapshot uistate.Snapshot) {
 	if f.window == nil {
 		return
 	}
+	f.lastSnapshot = snapshot
 
 	name, fallback := statusIconName(snapshot.State)
 	if display := defaultDisplay(); display != nil {
@@ -294,10 +398,13 @@ func (f *frontend) update(snapshot uistate.Snapshot) {
 	}
 	if snapshot.Disconnecting {
 		f.statusLabel.SetLabel("Disconnecting")
+		f.sidebarStatus.SetLabel("Disconnecting")
 	} else if snapshot.Simulated {
 		f.statusLabel.SetLabel("SIMULATED · " + snapshot.State.String())
+		f.sidebarStatus.SetLabel("SIMULATED · " + snapshot.State.String())
 	} else {
 		f.statusLabel.SetLabel(snapshot.State.String())
+		f.sidebarStatus.SetLabel(snapshot.State.String())
 	}
 	f.simBanner.SetVisible(snapshot.Simulated)
 	if snapshot.State == uistate.Authenticated && f.lastState != uistate.Authenticated {
@@ -314,7 +421,7 @@ func (f *frontend) showPage(name string) {
 	if f.stack == nil || f.navigation == nil {
 		return
 	}
-	for index, candidate := range []string{"overview", "vault", "authenticator", "usb", "settings"} {
+	for index, candidate := range []string{"overview", "vault", "add", "authenticator", "activity", "usb", "settings"} {
 		if candidate == name {
 			f.navigation.SelectRow(f.navigation.RowAtIndex(index))
 			f.stack.SetVisibleChildName(name)

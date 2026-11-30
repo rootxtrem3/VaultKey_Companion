@@ -79,6 +79,15 @@ func (c *Client) List(ctx context.Context, query string, offset, limit uint32) (
 	return decodeResponse[ServiceList](raw, err)
 }
 
+// GetCredential reads a complete credential during physical CDC authorization.
+func (c *Client) GetCredential(ctx context.Context, id uint32) (CredentialDetail, error) {
+	if id == 0 {
+		return CredentialDetail{}, &RequestError{Message: "entry ID must be positive"}
+	}
+	raw, err := c.Do(ctx, "GET_CREDENTIAL", map[string]any{"entry_id": id}, false)
+	return decodeResponse[CredentialDetail](raw, err)
+}
+
 // AddCredential creates a credential and returns its entry ID.
 func (c *Client) AddCredential(ctx context.Context, input CredentialInput) (uint32, error) {
 	if err := ValidateCredential(input); err != nil {

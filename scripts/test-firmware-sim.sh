@@ -68,7 +68,7 @@ settings[6][termios.VTIME] = 0
 termios.tcsetattr(fd, termios.TCSANOW, settings)
 buffer = b""
 
-def request(request_id, command, entry_id):
+def request(request_id, command, entry_id, expected_error=None):
     global buffer
     payload = {"v": 1, "id": str(request_id), "cmd": command,
                "entry_id": entry_id}
@@ -80,11 +80,13 @@ def request(request_id, command, entry_id):
         buffer += os.read(fd, 65536)
     line, buffer = buffer.split(b"\n", 1)
     response = json.loads(line)
-    if not response.get("ok"):
+    if expected_error is not None:
+        assert not response.get("ok") and response.get("error") == expected_error, response
+    elif not response.get("ok"):
         raise RuntimeError(f"simulator detail request failed: {response}")
     return response
 
-credential = request(1, "SIM_GET_CREDENTIAL", credential_id)
+credential = request(1, "GET_CREDENTIAL", credential_id)
 assert credential["username"] == "updated-user"
 assert credential["password"] == "updated-test-password"
 assert credential["url"] == "https://simulator.test"
@@ -104,5 +106,29 @@ PY
 locked=$($client --port "$port" status)
 grep -q 'Locked:        yes' <<<"$locked"
 grep -q 'CDC auth:      no' <<<"$locked"
+
+python3 - "$port" "$credential_id" <<'PY'
+import json
+import os
+import select
+import sys
+import termios
+
+fd = os.open(sys.argv[1], os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+settings = termios.tcgetattr(fd)
+settings[0] = settings[1] = settings[3] = 0
+settings[2] |= termios.CLOCAL | termios.CREAD
+settings[6][termios.VMIN] = 1
+settings[6][termios.VTIME] = 0
+termios.tcsetattr(fd, termios.TCSANOW, settings)
+payload = {"v": 1, "id": "3", "cmd": "GET_CREDENTIAL",
+           "entry_id": int(sys.argv[2])}
+os.write(fd, json.dumps(payload, separators=(",", ":")).encode() + b"\n")
+readable, _, _ = select.select([fd], [], [], 3)
+assert readable, "locked GET_CREDENTIAL timed out"
+response = json.loads(os.read(fd, 65536).split(b"\n", 1)[0])
+assert response.get("ok") is False and response.get("error") == "device_locked", response
+os.close(fd)
+PY
 
 echo "firmware-backed simulator checks passed"

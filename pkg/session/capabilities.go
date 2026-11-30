@@ -28,6 +28,7 @@ var Methods = []string{
 	"time.get",
 	"time.set",
 	"list",
+	"credentials.get",
 	"credentials.add",
 	"credentials.update",
 	"totp.add",

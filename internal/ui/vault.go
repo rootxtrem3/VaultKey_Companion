@@ -33,14 +33,15 @@ type vaultPage struct {
 	copyUser    *gtk.Button
 	copyPass    *gtk.Button
 
-	rows          []vaultkey.CredentialSummary
-	userLabels    map[uint32]*gtk.Label
-	selected      *vaultkey.CredentialSummary
-	revision      uint64
-	snap          uistate.Snapshot
-	searchTimer   glib.SourceHandle
-	simDetail     *vaultkey.SimulatorCredentialDetail
-	passwordShown bool
+	rows             []vaultkey.CredentialSummary
+	userLabels       map[uint32]*gtk.Label
+	selected         *vaultkey.CredentialSummary
+	revision         uint64
+	snap             uistate.Snapshot
+	searchTimer      glib.SourceHandle
+	credentialDetail *vaultkey.CredentialDetail
+	loadingID        uint32
+	passwordShown    bool
 }
 
 func newVaultPage(controller *uistate.Controller, parent *gtk.Window) *vaultPage {
@@ -54,7 +55,7 @@ func newVaultPage(controller *uistate.Controller, parent *gtk.Window) *vaultPage
 
 	header, actions := pageHeader(
 		"Vault",
-		"Credential labels are read from the device; secret fields remain on the VaultKey.",
+		"Credential fields are read only while the key is unlocked and CDC access is authorized.",
 	)
 	page.count = label("", "page-subtitle")
 	page.count.SetVAlign(gtk.AlignCenter)
@@ -158,16 +159,16 @@ func (p *vaultPage) buildDetailPane() *gtk.Box {
 	p.detail = newFieldGrid()
 	p.detail.add("id", "Entry ID", "—")
 	p.detail.add("service", "Service", "—")
-	p.detail.add("username", "Username", "Not exposed by protocol v1")
-	p.detail.add("modified", "Modified", "Not exposed by protocol v1")
-	p.detail.add("password", "Password", "Not readable from the device")
-	p.detail.add("url", "URL", "Not exposed by protocol v1")
-	p.detail.add("notes", "Notes", "Not exposed by protocol v1")
-	p.detail.add("created", "Created", "Not exposed by protocol v1")
+	p.detail.add("username", "Username", "Select a credential to read")
+	p.detail.add("modified", "Modified", "Not available")
+	p.detail.add("password", "Password", "Select a credential to read")
+	p.detail.add("url", "URL", "Select a credential to read")
+	p.detail.add("notes", "Notes", "Select a credential to read")
+	p.detail.add("created", "Created", "Not available")
 	content.Append(p.detail.grid)
 
 	p.notice = label(
-		"VaultKey firmware protocol v1 returns only the entry ID and service label. Username, password, URL, notes, and modified time cannot be read back.",
+		"Select a credential while the key is unlocked and CDC provisioning is authorized to read its fields.",
 		"page-subtitle",
 	)
 	p.notice.SetWrap(true)
@@ -184,24 +185,24 @@ func (p *vaultPage) buildDetailPane() *gtk.Box {
 	typePassword := gtk.NewButtonWithLabel("Type password")
 	for _, button := range []*gtk.Button{p.show, p.copyUser, p.copyPass} {
 		button.SetSensitive(false)
-		button.SetTooltipText("This value is not exposed by firmware protocol v1")
+		button.SetTooltipText("Unlock the key and authorize CDC provisioning to read fields")
 		button.SetHExpand(true)
 	}
 	p.show.ConnectClicked(func() {
-		if p.simDetail == nil {
+		if p.credentialDetail == nil {
 			return
 		}
 		p.passwordShown = !p.passwordShown
 		p.renderPassword()
 	})
 	p.copyUser.ConnectClicked(func() {
-		if p.simDetail != nil {
-			copyText(p.simDetail.Username)
+		if p.credentialDetail != nil {
+			copyText(p.credentialDetail.Username)
 		}
 	})
 	p.copyPass.ConnectClicked(func() {
-		if p.simDetail != nil {
-			copyText(p.simDetail.Password)
+		if p.credentialDetail != nil {
+			copyText(p.credentialDetail.Password)
 		}
 	})
 	for _, button := range []*gtk.Button{typeUser, typePassword} {
@@ -223,7 +224,7 @@ func (p *vaultPage) buildDetailPane() *gtk.Box {
 	p.edit = gtk.NewButtonWithLabel("Edit")
 	p.edit.SetSensitive(false)
 	p.edit.SetHExpand(true)
-	p.edit.SetTooltipText("Safe editing requires readback fields not exposed by protocol v1")
+	p.edit.SetTooltipText("Unlock the key and authorize CDC provisioning before reading or editing")
 	p.edit.ConnectClicked(p.showEditDialog)
 	p.delete = gtk.NewButtonWithLabel("Delete")
 	p.delete.AddCSSClass("danger")
@@ -243,17 +244,24 @@ func (p *vaultPage) buildDetailPane() *gtk.Box {
 
 func (p *vaultPage) Widget() gtk.Widgetter { return p.root }
 
+func (p *vaultPage) Activate() { p.showAddDialog() }
+
 func (p *vaultPage) FocusSearch() { p.search.GrabFocus() }
 
 func (p *vaultPage) Update(snapshot uistate.Snapshot) {
+	wasAuthorized := p.snap.State == uistate.Authenticated && !p.snap.Disconnecting
 	p.snap = snapshot
 	authorized := snapshot.State == uistate.Authenticated && !snapshot.Disconnecting
-	if !snapshot.Simulated || !authorized {
-		hadDetail := p.simDetail != nil
-		p.clearSimulatorDetail()
+	if !authorized {
+		hadDetail := p.credentialDetail != nil
+		p.clearCredentialDetail()
+		p.loadingID = 0
 		if hadDetail {
 			p.renderSelection()
 		}
+	} else if !wasAuthorized && p.selected != nil {
+		p.renderSelection()
+		p.loadCredentialDetail()
 	}
 	p.search.SetSensitive(authorized)
 	p.add.SetSensitive(authorized)
@@ -321,7 +329,7 @@ func (p *vaultPage) rebuild(entries []vaultkey.CredentialSummary) {
 		selectedID = p.selected.ID
 	}
 	p.selected = nil
-	p.clearSimulatorDetail()
+	p.clearCredentialDetail()
 	p.rows = append(p.rows[:0], entries...)
 	p.userLabels = make(map[uint32]*gtk.Label, len(entries))
 	p.list.RemoveAll()
@@ -375,7 +383,7 @@ func (p *vaultPage) setListVisible(hasEntries bool) {
 func (p *vaultPage) selectRow(row *gtk.ListBoxRow) {
 	if row == nil {
 		p.selected = nil
-		p.clearSimulatorDetail()
+		p.clearCredentialDetail()
 		p.renderSelection()
 		return
 	}
@@ -386,9 +394,9 @@ func (p *vaultPage) selectRow(row *gtk.ListBoxRow) {
 	entry := p.rows[index]
 	entryCopy := entry
 	p.selected = &entryCopy
-	p.clearSimulatorDetail()
+	p.clearCredentialDetail()
 	p.renderSelection()
-	p.loadSimulatorDetail()
+	p.loadCredentialDetail()
 }
 
 func (p *vaultPage) renderSelection() {
@@ -396,12 +404,12 @@ func (p *vaultPage) renderSelection() {
 		p.detailTitle.SetLabel("Select a credential")
 		p.detail.set("id", "—")
 		p.detail.set("service", "—")
-		p.detail.set("username", "Not exposed by protocol v1")
-		p.detail.set("modified", "Not exposed by protocol v1")
-		p.detail.set("password", "Not readable from the device")
-		p.detail.set("url", "Not exposed by protocol v1")
-		p.detail.set("notes", "Not exposed by protocol v1")
-		p.detail.set("created", "Not exposed by protocol v1")
+		p.detail.set("username", "Select a credential")
+		p.detail.set("modified", "Unavailable")
+		p.detail.set("password", "Select a credential")
+		p.detail.set("url", "Select a credential")
+		p.detail.set("notes", "Select a credential")
+		p.detail.set("created", "Unavailable")
 		p.delete.SetSensitive(false)
 		p.updateDetailActions()
 		return
@@ -409,24 +417,24 @@ func (p *vaultPage) renderSelection() {
 	p.detailTitle.SetLabel(p.selected.Service)
 	p.detail.set("id", fmt.Sprintf("%d", p.selected.ID))
 	p.detail.set("service", p.selected.Service)
-	p.detail.set("username", "Not exposed by protocol v1")
-	p.detail.set("modified", "Not exposed by protocol v1")
-	p.detail.set("password", "Not readable from the device")
-	p.detail.set("url", "Not exposed by protocol v1")
-	p.detail.set("notes", "Not exposed by protocol v1")
-	p.detail.set("created", "Not exposed by protocol v1")
-	if p.snap.Simulated && p.snap.State == uistate.Authenticated {
-		if p.simDetail == nil {
-			p.detail.set("username", "Loading simulated value…")
-			p.detail.set("password", "Loading simulated value…")
-			p.detail.set("url", "Loading simulated value…")
-			p.detail.set("notes", "Loading simulated value…")
-			p.detail.set("created", "Loading simulated value…")
+	p.detail.set("username", "Unlock and authorize the key")
+	p.detail.set("modified", "Unavailable")
+	p.detail.set("password", "Unlock and authorize the key")
+	p.detail.set("url", "Unlock and authorize the key")
+	p.detail.set("notes", "Unlock and authorize the key")
+	p.detail.set("created", "Unavailable")
+	if p.snap.State == uistate.Authenticated {
+		if p.credentialDetail == nil {
+			p.detail.set("username", "Loading…")
+			p.detail.set("password", "Loading…")
+			p.detail.set("url", "Loading…")
+			p.detail.set("notes", "Loading…")
+			p.detail.set("created", "Loading…")
 		} else {
-			p.detail.set("username", dash(p.simDetail.Username))
-			p.detail.set("url", dash(p.simDetail.URL))
-			p.detail.set("notes", dash(p.simDetail.Notes))
-			p.detail.set("created", simulatorTime(p.simDetail.CreatedAt))
+			p.detail.set("username", dash(p.credentialDetail.Username))
+			p.detail.set("url", dash(p.credentialDetail.URL))
+			p.detail.set("notes", dash(p.credentialDetail.Notes))
+			p.detail.set("created", simulatorTime(p.credentialDetail.CreatedAt))
 			p.renderPassword()
 		}
 	}
@@ -434,20 +442,28 @@ func (p *vaultPage) renderSelection() {
 	p.updateDetailActions()
 }
 
-func (p *vaultPage) loadSimulatorDetail() {
-	if p.selected == nil || !p.snap.Simulated || p.snap.State != uistate.Authenticated {
+func (p *vaultPage) loadCredentialDetail() {
+	if p.selected == nil || p.snap.State != uistate.Authenticated || p.snap.Disconnecting {
 		return
 	}
 	id := p.selected.ID
-	p.controller.ReadSimulatorCredential(id, func(detail vaultkey.SimulatorCredentialDetail, err error) {
-		if p.selected == nil || p.selected.ID != id || !p.snap.Simulated {
+	if p.loadingID == id {
+		return
+	}
+	p.loadingID = id
+	p.controller.ReadCredential(id, func(detail vaultkey.CredentialDetail, err error) {
+		if p.loadingID == id {
+			p.loadingID = 0
+		}
+		if p.selected == nil || p.selected.ID != id || p.snap.State != uistate.Authenticated {
+			clearVaultCredential(&detail)
 			return
 		}
 		if err != nil {
-			showError(p.parent, "Could not read simulated credential", err)
+			showError(p.parent, "Could not read credential", err)
 			return
 		}
-		p.simDetail = &detail
+		p.credentialDetail = &detail
 		if username := p.userLabels[id]; username != nil {
 			username.SetLabel(dash(detail.Username))
 			username.RemoveCSSClass("field-muted")
@@ -458,14 +474,18 @@ func (p *vaultPage) loadSimulatorDetail() {
 	})
 }
 
-func (p *vaultPage) clearSimulatorDetail() {
-	if p.simDetail != nil {
-		p.simDetail.Password = ""
-		p.simDetail.Username = ""
-		p.simDetail.URL = ""
-		p.simDetail.Notes = ""
+func clearVaultCredential(detail *vaultkey.CredentialDetail) {
+	detail.Username = ""
+	detail.Password = ""
+	detail.URL = ""
+	detail.Notes = ""
+}
+
+func (p *vaultPage) clearCredentialDetail() {
+	if p.credentialDetail != nil {
+		clearVaultCredential(p.credentialDetail)
 	}
-	p.simDetail = nil
+	p.credentialDetail = nil
 	p.passwordShown = false
 	if p.show != nil {
 		p.show.SetLabel("Show")
@@ -473,11 +493,11 @@ func (p *vaultPage) clearSimulatorDetail() {
 }
 
 func (p *vaultPage) renderPassword() {
-	if p.simDetail == nil {
+	if p.credentialDetail == nil {
 		return
 	}
 	if p.passwordShown {
-		p.detail.set("password", p.simDetail.Password)
+		p.detail.set("password", p.credentialDetail.Password)
 		p.show.SetLabel("Hide")
 	} else {
 		p.detail.set("password", "••••••••••••")
@@ -486,27 +506,23 @@ func (p *vaultPage) renderPassword() {
 }
 
 func (p *vaultPage) updateDetailActions() {
-	available := p.snap.Simulated && p.snap.State == uistate.Authenticated &&
-		!p.snap.Disconnecting && p.selected != nil && p.simDetail != nil
+	available := p.snap.State == uistate.Authenticated &&
+		!p.snap.Disconnecting && p.selected != nil && p.credentialDetail != nil
 	for _, button := range []*gtk.Button{p.show, p.copyUser, p.copyPass} {
 		button.SetSensitive(available)
 		if available {
-			button.SetTooltipText("Available only from the temporary simulator")
+			button.SetTooltipText("Available during the physically authorized session")
 		} else {
-			button.SetTooltipText("Physical firmware protocol v1 does not expose this value")
+			button.SetTooltipText("Unlock the key and authorize CDC provisioning")
 		}
 	}
 	p.edit.SetSensitive(available)
 	if available {
-		p.edit.SetTooltipText("Edit this temporary simulated credential")
+		p.edit.SetTooltipText("Edit the selected key credential")
 	} else {
-		p.edit.SetTooltipText("Safe editing requires readback fields not exposed by physical protocol v1")
+		p.edit.SetTooltipText("Readback requires an unlocked, CDC-authorized key")
 	}
-	if p.snap.Simulated {
-		p.notice.SetLabel("Simulation-only extension: these are temporary test values from the host process. Physical VaultKeys never return them.")
-	} else {
-		p.notice.SetLabel("VaultKey firmware protocol v1 returns only the entry ID and service label. Username, password, URL, notes, and modified time cannot be read back.")
-	}
+	p.notice.SetLabel("Credential details are returned to this companion only while the key is unlocked and CDC provisioning is authorized. Passwords stay masked until shown.")
 }
 
 func simulatorTime(unix int64) string {
@@ -558,17 +574,17 @@ func (p *vaultPage) showAddDialog() {
 }
 
 func (p *vaultPage) showEditDialog() {
-	if p.selected == nil || p.simDetail == nil || !p.snap.Simulated ||
+	if p.selected == nil || p.credentialDetail == nil ||
 		p.snap.State != uistate.Authenticated || p.snap.Disconnecting {
 		return
 	}
 	id := p.selected.ID
-	detail := *p.simDetail
+	detail := *p.credentialDetail
 	form := newFormDialog(
 		p.parent,
-		"Edit simulated credential",
+		"Edit credential",
 		"Save",
-		"Simulation only. Saving sends a complete replacement through the real firmware update command.",
+		"Saving replaces all fields on the authorized VaultKey.",
 	)
 	service := form.entry("Service", "Required", detail.Service, false)
 	username := form.entry("Username", "Optional", detail.Username, false)
@@ -591,11 +607,11 @@ func (p *vaultPage) showEditDialog() {
 		password.SetText("")
 		p.controller.UpdateCredential(id, input, func(err error) {
 			if err != nil {
-				showError(p.parent, "Could not update simulated credential", err)
+				showError(p.parent, "Could not update credential", err)
 				return
 			}
-			p.clearSimulatorDetail()
-			showInfo(p.parent, "Credential updated", "The temporary simulator credential was replaced.")
+			p.clearCredentialDetail()
+			showInfo(p.parent, "Credential updated", "The VaultKey credential was replaced.")
 		})
 		return nil
 	})

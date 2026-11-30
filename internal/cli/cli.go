@@ -358,8 +358,8 @@ Managing credentials requires:
   2. keep the USB CDC port open; and
   3. on the device choose USB Functions -> "Authorize CDC 5 min".
 
-The app never reads passwords back, never bypasses the PIN, and never logs
-request fields. Mutating commands are not retried automatically.
+The command-line interface does not read credential fields or bypass the PIN.
+It never logs request fields. Mutating commands are not retried automatically.
 
 Run "vaultkey help <command>" for command options.
 `)

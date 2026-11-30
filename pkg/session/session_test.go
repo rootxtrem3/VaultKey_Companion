@@ -101,6 +101,10 @@ func (f *fakeDevice) ListAll(ctx context.Context, query string, pageTimeout time
 	return f.list, nil
 }
 
+func (f *fakeDevice) GetCredential(ctx context.Context, id uint32) (vaultkey.CredentialDetail, error) {
+	return vaultkey.CredentialDetail{ID: id, Service: "example", Username: "user", Password: "secret"}, nil
+}
+
 func (f *fakeDevice) AddCredential(ctx context.Context, input vaultkey.CredentialInput) (uint32, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

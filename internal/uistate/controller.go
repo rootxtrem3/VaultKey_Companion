@@ -438,6 +438,7 @@ func (c *Controller) Lock() {
 		err := c.useDevice(func(ctx context.Context, device session.Device) error {
 			return device.Lock(ctx)
 		})
+		c.recordActivity("lock", err)
 		if err != nil {
 			c.updateIf(epoch, func(s *Snapshot) {
 				info := apperr.Classify(err)
@@ -464,6 +465,7 @@ func (c *Controller) AddCredential(input vaultkey.CredentialInput, done func(err
 			_, err := device.AddCredential(ctx, input)
 			return err
 		})
+		c.recordActivity("credentials.add", err)
 		c.finishIf(epoch, done, err)
 		if err == nil {
 			c.refreshAfterMutationIf(epoch)
@@ -487,6 +489,7 @@ func (c *Controller) UpdateCredential(
 			_, err := device.UpdateCredential(ctx, id, input)
 			return err
 		})
+		c.recordActivity("credentials.update", err)
 		c.finishIf(epoch, done, err)
 		if err == nil {
 			c.refreshAfterMutationIf(epoch)
@@ -504,11 +507,83 @@ func (c *Controller) AddTOTP(uri string, done func(error)) {
 			_, err := device.AddTOTP(ctx, uri)
 			return err
 		})
+		c.recordActivity("totp.add", err)
 		c.finishIf(epoch, done, err)
 		if err == nil {
 			c.refreshAfterMutationIf(epoch)
 		}
 	}()
+}
+
+// ReadCredential retrieves full fields only while the device session is
+// physically unlocked and CDC provisioning is authorized. Callers must clear
+// returned fields after use.
+func (c *Controller) ReadCredential(id uint32, done func(vaultkey.CredentialDetail, error)) {
+	c.mu.Lock()
+	epoch := c.epoch
+	allowed := !c.closed && !c.closing && c.snap.State == Authenticated
+	simulated := c.snap.Simulated
+	c.mu.Unlock()
+	if !allowed || id == 0 {
+		c.postCredentialDetail(epoch, done, vaultkey.CredentialDetail{},
+			&vaultkey.RequestError{Message: "physical unlock and CDC authorization are required"})
+		return
+	}
+	go func() {
+		var detail vaultkey.CredentialDetail
+		err := c.useDevice(func(ctx context.Context, device session.Device) error {
+			if simulated {
+				reader, ok := device.(simulatorReader)
+				if !ok {
+					return &vaultkey.RequestError{Message: "simulator credential access is unavailable"}
+				}
+				simDetail, err := reader.SimulatorCredential(ctx, id)
+				if err != nil {
+					return err
+				}
+				detail = simDetail
+				return nil
+			}
+			var err error
+			detail, err = device.GetCredential(ctx, id)
+			return err
+		})
+		c.recordActivity("credentials.get", err)
+		c.mu.Lock()
+		current := !c.closed && !c.closing && c.epoch == epoch && c.snap.State == Authenticated
+		c.mu.Unlock()
+		if current {
+			c.opts.Post(func() {
+				if done != nil {
+					done(detail, err)
+				}
+			})
+		} else {
+			clearCredentialDetail(&detail)
+		}
+	}()
+}
+
+func (c *Controller) postCredentialDetail(epoch uint64, done func(vaultkey.CredentialDetail, error), detail vaultkey.CredentialDetail, err error) {
+	if done == nil {
+		return
+	}
+	c.mu.Lock()
+	current := !c.closed && !c.closing && c.epoch == epoch
+	c.mu.Unlock()
+	if current {
+		c.opts.Post(func() { done(detail, err) })
+	}
+}
+
+// clearCredentialDetail overwrites secret-bearing Go strings before dropping
+// an obsolete result. Go strings are immutable, so this only clears fields by
+// replacement and limits their lifetime; it is not guaranteed zeroization.
+func clearCredentialDetail(detail *vaultkey.CredentialDetail) {
+	detail.Username = ""
+	detail.Password = ""
+	detail.URL = ""
+	detail.Notes = ""
 }
 
 // ReadSimulatorCredential retrieves temporary test data from the explicit host
@@ -578,6 +653,7 @@ func (c *Controller) Delete(entryType vaultkey.EntryType, id uint32, done func(e
 		err := c.useDevice(func(ctx context.Context, device session.Device) error {
 			return device.Delete(ctx, entryType, id)
 		})
+		c.recordActivity("delete", err)
 		c.finishIf(epoch, done, err)
 		if err == nil {
 			c.refreshAfterMutationIf(epoch)
@@ -598,6 +674,7 @@ func (c *Controller) SynchronizeClock(done func(error)) {
 			clock, err = device.SetTime(ctx, now.Unix())
 			return err
 		})
+		c.recordActivity("time.set", err)
 		if err == nil {
 			c.updateIf(epoch, func(s *Snapshot) {
 				clock.UTC = true
@@ -609,6 +686,27 @@ func (c *Controller) SynchronizeClock(done func(error)) {
 		}
 		c.finishIf(epoch, done, err)
 	}()
+}
+
+// ClearActivity clears the local, secret-free Activity timeline.
+func (c *Controller) ClearActivity() { c.update(func(s *Snapshot) { s.Activity = nil }) }
+
+func (c *Controller) recordActivity(method string, err error) {
+	code := ""
+	ok := err == nil
+	if err != nil {
+		code = apperr.Classify(err).Code
+	}
+	c.appendActivity(method, ok, code)
+}
+
+func (c *Controller) appendActivity(method string, ok bool, code string) {
+	c.update(func(s *Snapshot) {
+		s.Activity = append([]ActivityEvent{{At: time.Now().UTC(), Method: method, OK: ok, Code: code}}, s.Activity...)
+		if len(s.Activity) > 200 {
+			s.Activity = s.Activity[:200]
+		}
+	})
 }
 
 // Close releases the device and stops all background work.

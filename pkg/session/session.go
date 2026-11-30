@@ -21,6 +21,7 @@ type Device interface {
 	SetTime(ctx context.Context, unix int64) (vaultkey.Clock, error)
 	List(ctx context.Context, query string, offset, limit uint32) (vaultkey.ServiceList, error)
 	ListAll(ctx context.Context, query string, pageTimeout time.Duration) (vaultkey.ServiceList, error)
+	GetCredential(ctx context.Context, id uint32) (vaultkey.CredentialDetail, error)
 	AddCredential(ctx context.Context, input vaultkey.CredentialInput) (uint32, error)
 	UpdateCredential(ctx context.Context, id uint32, input vaultkey.CredentialInput) (uint32, error)
 	AddTOTP(ctx context.Context, uri string) (uint32, error)

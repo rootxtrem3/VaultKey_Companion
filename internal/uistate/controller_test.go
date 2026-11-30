@@ -242,6 +242,9 @@ func (d *blockingDevice) List(context.Context, string, uint32, uint32) (vaultkey
 func (d *blockingDevice) ListAll(context.Context, string, time.Duration) (vaultkey.ServiceList, error) {
 	return vaultkey.ServiceList{}, nil
 }
+func (d *blockingDevice) GetCredential(_ context.Context, id uint32) (vaultkey.CredentialDetail, error) {
+	return vaultkey.CredentialDetail{ID: id, Password: "test-password"}, nil
+}
 func (d *blockingDevice) AddCredential(context.Context, vaultkey.CredentialInput) (uint32, error) {
 	return 0, nil
 }

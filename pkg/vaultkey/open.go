@@ -286,6 +286,11 @@ func (s *Session) List(ctx context.Context, query string, offset, limit uint32) 
 	return s.client.List(ctx, query, offset, limit)
 }
 
+// GetCredential reads a complete credential during physical CDC authorization.
+func (s *Session) GetCredential(ctx context.Context, id uint32) (CredentialDetail, error) {
+	return s.client.GetCredential(ctx, id)
+}
+
 // ListAll follows pagination and deduplicates entries by ID. The aggregated
 // result reports Offset 0 and Limit as the total number of returned entries;
 // callers that need page information should use List.

@@ -2,12 +2,13 @@
 
 VaultKey Companion provides a native GTK4 desktop application for Linux and a
 cgo-free `vaultkey` command-line client. Both talk to the VaultKey rev-D USB
-security key over its CDC-ACM serial interface using firmware protocol v1. The
-project does not modify the firmware, PCB, or enclosure projects.
+security key over its CDC-ACM serial interface using the VaultKey USB protocol.
+The current companion work includes a firmware change for authorized
+credential readback; see `PROGRESS.md` for status and hardware validation gaps.
 
-The companion is intentionally read-through-the-device: it can add, replace,
-list labels, import TOTP URIs, set the clock, and lock the vault, but it cannot
-read passwords back, unlock the vault, or bypass the physical PIN.
+The companion can manage entries and reveal credential fields only while the
+key is physically unlocked and CDC provisioning is authorized. It cannot
+unlock the vault or bypass the physical PIN.
 
 > **Hardware status:** this version was validated end-to-end against a
 > protocol-faithful PTY simulator because no physical rev-D board was available
@@ -35,12 +36,13 @@ read passwords back, unlock the vault, or bypass the physical PIN.
 
 - Auto-detects VaultKey CDC ports on Linux, macOS, and Windows, or accepts an
   explicit `--port`.
-- Native GTK4 Linux desktop interface with Overview, Vault, Authenticator, USB,
-  and Settings pages. It uses no browser, WebKit, or JavaScript runtime.
+- Native GTK4 Linux desktop interface with Overview, Vault, Authenticator,
+  Activity, USB diagnostics, and Settings. It uses no browser, WebKit, or JavaScript
+  runtime.
 - Read-only inspection: identity, lock/RTC/storage/USB state, clock, and a
   diagnostic report.
 - Credential management: add, full replacement by entry ID, list labels,
-  delete with confirmation.
+  masked detail view, and delete with confirmation.
 - TOTP import from an `otpauth://totp/` URI.
 - Time management with validation against the DS1307 calendar range.
 - `lock` clears the vault lock state and revokes CDC authorization.
@@ -56,11 +58,12 @@ read passwords back, unlock the vault, or bypass the physical PIN.
 
 - Send only the documented protocol v1 commands:
   `HELLO`, `GET_VERSION`, `GET_STATUS`, `GET_TIME`, `SET_TIME`,
-  `LIST_SERVICES`, `ADD_CREDENTIAL`, `UPDATE_CREDENTIAL`, `ADD_TOTP`,
-  `DELETE_ENTRY`, and `LOCK_DEVICE`.
+  `LIST_SERVICES`, `GET_CREDENTIAL`, `ADD_CREDENTIAL`, `UPDATE_CREDENTIAL`,
+  `ADD_TOTP`, `DELETE_ENTRY`, and `LOCK_DEVICE`.
 - Add secrets to the device; the firmware encrypts stored records with
   AES-GCM under its PIN-derived master key.
-- Read non-secret labels (service, TOTP issuer/account) and device status.
+- Read credential fields only while the key is physically unlocked and CDC
+  provisioning is authorized, plus non-secret labels and device status.
 - Lock the vault and revoke the five-minute CDC authorization.
 
 ### What the app cannot do
@@ -68,7 +71,7 @@ read passwords back, unlock the vault, or bypass the physical PIN.
 - Unlock the device. PIN entry happens only on the physical keypad.
 - Authorize CDC itself. The user must choose **USB Functions -> Authorize CDC
   5 min** on the device.
-- Read passwords, TOTP secrets, or TOTP codes back over CDC.
+- Read TOTP secrets or codes back over CDC.
 - Change the PIN or factory-reset the device.
 - Type secrets over HID. `add-credential` stores them; the device's HID
   keyboard path types them on request from the device UI. The firmware can
@@ -88,9 +91,10 @@ read passwords back, unlock the vault, or bypass the physical PIN.
 - `--debug` logs command names, byte counts, and success/failure only. Request
   fields and response bodies are never logged. Byte counts still reveal secret
   lengths, so avoid `--debug` when that matters.
-- Physical-device secrets are sent only to the device. The app does not write
-  them to disk, logs, clipboard, or argv because protocol v1 cannot read them
-  back.
+- Secrets submitted for storage are sent to the device. Read-back values stay
+  in the desktop process and are shown/copied only through explicit user
+  actions; the app does not log or persist them. Go strings cannot be
+  guaranteed to be zeroized.
 - The desktop accepts a password or TOTP URI only in an explicit add dialog
   (or the simulator-only credential edit dialog) and clears the secret entry
   after submission. The explicit host simulator can reveal and copy only its
@@ -133,6 +137,10 @@ make build                 # bin/vaultkey with version/commit/date ldflags
 make app                   # bin/vaultkey-companion (Linux, GTK4)
 ./bin/vaultkey-companion
 ```
+
+The companion reads full credential fields only while the key is physically
+unlocked and CDC provisioning is authorized. Secret readback has not yet been
+verified on physical hardware; see `PROGRESS.md` for current validation status.
 
 Direct build:
 

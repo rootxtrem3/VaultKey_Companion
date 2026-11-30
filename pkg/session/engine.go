@@ -285,6 +285,20 @@ func (e *Engine) dispatch(ctx context.Context, method string, params json.RawMes
 	case "list":
 		return e.list(ctx, params)
 
+	case "credentials.get":
+		var input struct {
+			ID uint32 `json:"id"`
+		}
+		if err := decodeParams(params, &input); err != nil {
+			return nil, err
+		}
+		if input.ID == 0 {
+			return nil, invalidParams("id must be positive")
+		}
+		return deviceCall(e, ctx, func(device Device) (vaultkey.CredentialDetail, error) {
+			return device.GetCredential(ctx, input.ID)
+		})
+
 	case "credentials.add":
 		return e.addCredential(ctx, params)
 

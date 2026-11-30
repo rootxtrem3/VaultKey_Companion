@@ -57,6 +57,12 @@ func separator() *gtk.Separator {
 	return widget
 }
 
+func clearBox(box *gtk.Box) {
+	for child := box.FirstChild(); child != nil; child = box.FirstChild() {
+		box.Remove(child)
+	}
+}
+
 func pageHeader(title, subtitle string) (*gtk.Box, *gtk.Box) {
 	header := gtk.NewBox(gtk.OrientationHorizontal, 16)
 	header.SetMarginTop(22)
@@ -316,6 +322,14 @@ func showInfo(parent *gtk.Window, title, message string) {
 }
 
 func confirm(parent *gtk.Window, title, message, action string, danger bool, run func()) {
+	confirmChoice(parent, title, message, action, danger, func(accepted bool) {
+		if accepted && run != nil {
+			run()
+		}
+	})
+}
+
+func confirmChoice(parent *gtk.Window, title, message, action string, danger bool, done func(bool)) {
 	dialog := gtk.NewDialog()
 	dialog.SetTitle(title)
 	dialog.SetModal(true)
@@ -344,8 +358,8 @@ func confirm(parent *gtk.Window, title, message, action string, danger bool, run
 
 	dialog.ConnectResponse(func(response int) {
 		dialog.Destroy()
-		if response == 1 && run != nil {
-			run()
+		if done != nil {
+			done(response == 1)
 		}
 	})
 	dialog.Present()

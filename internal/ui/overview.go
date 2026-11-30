@@ -12,10 +12,18 @@ type overviewPage struct {
 	controller *uistate.Controller
 	parent     *gtk.Window
 
-	device  *fieldGrid
-	usb     *fieldGrid
-	storage *fieldGrid
-	session *fieldGrid
+	device       *fieldGrid
+	usb          *fieldGrid
+	storage      *fieldGrid
+	session      *fieldGrid
+	stateTitle   *gtk.Label
+	stateCopy    *gtk.Label
+	vaultValue   *gtk.Label
+	storageValue *gtk.Label
+	entriesValue *gtk.Label
+	deviceValue  *gtk.Label
+	deviceCopy   *gtk.Label
+	nextStep     *gtk.Label
 
 	errorBox     *gtk.Box
 	errorMessage *gtk.Label
@@ -32,16 +40,13 @@ func newOverviewPage(controller *uistate.Controller, parent *gtk.Window) *overvi
 	root.AddCSSClass("page")
 	page.root = root
 
-	header, actions := pageHeader(
-		"Overview",
-		"Device identity, security state, and current USB session.",
-	)
+	header, actions := pageHeader("Your VaultKey", "Your device and vault, at a glance.")
 	refresh := gtk.NewButtonFromIconName("view-refresh-symbolic")
 	refresh.SetTooltipText("Refresh device state (Ctrl+R)")
 	refresh.ConnectClicked(controller.Refresh)
 	actions.Append(refresh)
 
-	page.lock = gtk.NewButtonWithLabel("Lock")
+	page.lock = gtk.NewButtonWithLabel("Lock vault")
 	page.lock.SetTooltipText("Lock the vault on the device")
 	page.lock.ConnectClicked(func() {
 		confirm(
@@ -53,9 +58,8 @@ func newOverviewPage(controller *uistate.Controller, parent *gtk.Window) *overvi
 			controller.Lock,
 		)
 	})
-	actions.Append(page.lock)
 
-	page.connect = gtk.NewButtonWithLabel("Connect")
+	page.connect = gtk.NewButtonWithLabel("Connect device")
 	page.connect.AddCSSClass("primary")
 	page.connect.ConnectClicked(func() {
 		if page.snap.State.DeviceOpen() {
@@ -64,7 +68,6 @@ func newOverviewPage(controller *uistate.Controller, parent *gtk.Window) *overvi
 		}
 		controller.Connect(page.snap.Port)
 	})
-	actions.Append(page.connect)
 	root.Append(header)
 	root.Append(separator())
 
@@ -97,36 +100,106 @@ func newOverviewPage(controller *uistate.Controller, parent *gtk.Window) *overvi
 	page.errorBox.SetVisible(false)
 	content.Append(page.errorBox)
 
-	content.Append(sectionTitle("DEVICE"))
+	// A single, friendly summary replaces the old wall of protocol fields.
+	hero := gtk.NewBox(gtk.OrientationHorizontal, 16)
+	hero.AddCSSClass("overview-hero")
+	hero.SetMarginTop(10)
+	hero.SetMarginBottom(18)
+	hero.SetHExpand(true)
+	statusIcon := iconImage("security-high-symbolic", "changes-prevent-symbolic")
+	statusIcon.SetPixelSize(30)
+	statusIcon.AddCSSClass("overview-hero-icon")
+	hero.Append(statusIcon)
+	heroText := gtk.NewBox(gtk.OrientationVertical, 4)
+	heroText.SetHExpand(true)
+	page.stateTitle = label("Connect your VaultKey", "overview-hero-title")
+	page.stateCopy = label("Plug in your device to see your vault status.", "overview-hero-copy")
+	page.stateCopy.SetWrap(true)
+	heroText.Append(page.stateTitle)
+	heroText.Append(page.stateCopy)
+	hero.Append(heroText)
+	page.connect.SetVAlign(gtk.AlignCenter)
+	hero.Append(page.connect)
+	page.lock.SetVAlign(gtk.AlignCenter)
+	hero.Append(page.lock)
+	content.Append(hero)
+
+	stats := gtk.NewGrid()
+	stats.AddCSSClass("overview-stats")
+	stats.SetColumnSpacing(12)
+	stats.SetColumnHomogeneous(true)
+	page.vaultValue = label("Not connected", "overview-stat-value")
+	page.storageValue = label("Unavailable", "overview-stat-value")
+	page.entriesValue = label("—", "overview-stat-value")
+	for i, item := range []struct {
+		title string
+		value *gtk.Label
+	}{
+		{"VAULT", page.vaultValue},
+		{"STORAGE", page.storageValue},
+		{"SAVED ITEMS", page.entriesValue},
+	} {
+		card := gtk.NewBox(gtk.OrientationVertical, 7)
+		card.AddCSSClass("overview-card")
+		card.Append(label(item.title, "overview-stat-label"))
+		card.Append(item.value)
+		stats.Attach(card, i, 0, 1, 1)
+	}
+	content.Append(stats)
+
+	page.deviceValue = label("VaultKey", "overview-device-title")
+	page.deviceCopy = label("Connect a device to see its firmware details.", "overview-device-copy")
+	page.deviceCopy.SetWrap(true)
+	deviceCard := gtk.NewBox(gtk.OrientationVertical, 5)
+	deviceCard.AddCSSClass("overview-device")
+	deviceCard.SetMarginTop(14)
+	deviceCard.Append(label("DEVICE", "overview-stat-label"))
+	deviceCard.Append(page.deviceValue)
+	deviceCard.Append(page.deviceCopy)
+	content.Append(deviceCard)
+
+	nextCard := gtk.NewBox(gtk.OrientationVertical, 5)
+	nextCard.AddCSSClass("overview-next")
+	nextCard.SetMarginTop(14)
+	nextCard.Append(label("NEXT STEP", "overview-stat-label"))
+	page.nextStep = label("Connect your device to get started.", "overview-next-copy")
+	page.nextStep.SetWrap(true)
+	nextCard.Append(page.nextStep)
+	content.Append(nextCard)
+
 	page.device = newFieldGrid()
 	page.device.add("product", "Device", "Unavailable")
 	page.device.add("firmware", "Firmware", "Unavailable")
 	page.device.add("hardware", "Hardware revision", "Unavailable")
 	page.device.add("protocol", "Protocol", "Unavailable")
-	content.Append(page.device.grid)
-
-	content.Append(sectionTitle("USB"))
 	page.usb = newFieldGrid()
 	page.usb.add("port", "Port", "Not detected")
 	page.usb.add("device", "USB device", "Unavailable")
 	page.usb.add("driver", "USB driver", "Unavailable")
 	page.usb.add("interfaces", "Interfaces", "Unavailable")
-	content.Append(page.usb.grid)
-
-	content.Append(sectionTitle("STORAGE"))
 	page.storage = newFieldGrid()
 	page.storage.add("state", "Storage", "Unavailable")
 	page.storage.add("credentials", "Credentials", "Unavailable")
 	page.storage.add("totp", "Authenticator entries", "Unavailable")
-	content.Append(page.storage.grid)
-
-	content.Append(sectionTitle("SESSION"))
 	page.session = newFieldGrid()
 	page.session.add("state", "Connection", "Disconnected")
 	page.session.add("vault", "Vault", "Unavailable")
 	page.session.add("authorization", "CDC authorization", "Unavailable")
 	page.session.add("clock", "Device clock", "Unavailable")
-	content.Append(page.session.grid)
+	technical := gtk.NewBox(gtk.OrientationVertical, 4)
+	technical.Append(sectionTitle("DEVICE"))
+	technical.Append(page.device.grid)
+	technical.Append(sectionTitle("USB"))
+	technical.Append(page.usb.grid)
+	technical.Append(sectionTitle("STORAGE"))
+	technical.Append(page.storage.grid)
+	technical.Append(sectionTitle("SESSION"))
+	technical.Append(page.session.grid)
+	expander := gtk.NewExpander("Technical details")
+	expander.AddCSSClass("overview-details")
+	expander.SetMarginTop(22)
+	expander.SetChild(technical)
+	content.Append(expander)
 
 	scroller.SetChild(content)
 	root.Append(scroller)
@@ -137,6 +210,33 @@ func (p *overviewPage) Widget() gtk.Widgetter { return p.root }
 
 func (p *overviewPage) Update(snapshot uistate.Snapshot) {
 	p.snap = snapshot
+
+	switch snapshot.State {
+	case uistate.USBDetected:
+		p.stateTitle.SetLabel("VaultKey is ready to connect")
+		p.stateCopy.SetLabel("Your device is plugged in. Connect to check its status.")
+		p.nextStep.SetLabel("Connect to VaultKey to view storage and session status.")
+	case uistate.Connecting:
+		p.stateTitle.SetLabel("Connecting to your device")
+		p.stateCopy.SetLabel("This usually takes a few seconds.")
+		p.nextStep.SetLabel("Keep VaultKey plugged in while the connection starts.")
+	case uistate.Connected, uistate.Locked:
+		p.stateTitle.SetLabel("VaultKey is connected")
+		p.stateCopy.SetLabel("Unlock the vault on the device to continue.")
+		p.nextStep.SetLabel("Unlock on VaultKey, then authorize the companion from USB Functions.")
+	case uistate.Authenticated:
+		p.stateTitle.SetLabel("Your vault is ready")
+		p.stateCopy.SetLabel("VaultKey is connected and authorized for this session.")
+		p.nextStep.SetLabel("Open Vault or Authenticator from the sidebar to manage saved items.")
+	case uistate.Error:
+		p.stateTitle.SetLabel("Connection needs attention")
+		p.stateCopy.SetLabel("Check the connection details below, then try again.")
+		p.nextStep.SetLabel("Reconnect your device or review the connection error for a suggested fix.")
+	default:
+		p.stateTitle.SetLabel("Connect your VaultKey")
+		p.stateCopy.SetLabel("Plug in your device to see your vault status.")
+		p.nextStep.SetLabel("Connect your device to get started.")
+	}
 
 	message, hint := shortError(snapshot.Error)
 	p.errorMessage.SetLabel(message)
@@ -149,11 +249,15 @@ func (p *overviewPage) Update(snapshot uistate.Snapshot) {
 		p.device.set("firmware", dash(snapshot.Hello.Firmware))
 		p.device.set("hardware", dash(snapshot.Hello.Hardware))
 		p.device.set("protocol", fmt.Sprintf("VKCP %d", snapshot.Hello.Protocol))
+		p.deviceValue.SetLabel(dash(snapshot.Hello.Product))
+		p.deviceCopy.SetLabel(fmt.Sprintf("Firmware %s · Hardware %s", dash(snapshot.Hello.Firmware), dash(snapshot.Hello.Hardware)))
 	} else {
 		p.device.set("product", "Unavailable")
 		p.device.set("firmware", "Unavailable")
 		p.device.set("hardware", "Unavailable")
 		p.device.set("protocol", "Unavailable")
+		p.deviceValue.SetLabel("VaultKey")
+		p.deviceCopy.SetLabel("Connect a device to see its firmware details.")
 	}
 
 	p.usb.set("port", dash(snapshot.Port))
@@ -175,11 +279,31 @@ func (p *overviewPage) Update(snapshot uistate.Snapshot) {
 		} else {
 			p.storage.setClass("state", "warning")
 		}
+		if snapshot.Status.Storage == "ready" {
+			p.storageValue.SetLabel("Ready")
+			p.storageValue.SetCSSClasses([]string{"overview-stat-value", "success"})
+		} else {
+			p.storageValue.SetLabel(dash(snapshot.Status.Storage))
+			p.storageValue.SetCSSClasses([]string{"overview-stat-value", "warning"})
+		}
+		if snapshot.Status.Locked {
+			p.vaultValue.SetLabel("Locked")
+			p.vaultValue.SetCSSClasses([]string{"overview-stat-value", "warning"})
+		} else {
+			p.vaultValue.SetLabel("Unlocked")
+			p.vaultValue.SetCSSClasses([]string{"overview-stat-value", "success"})
+		}
+		p.entriesValue.SetLabel(savedItems(snapshot.Status.Credentials, snapshot.Status.TOTP))
 	} else {
 		p.storage.set("state", "Unavailable")
 		p.storage.set("credentials", "Unavailable")
 		p.storage.set("totp", "Unavailable")
 		p.storage.setClass("state", "field-muted")
+		p.storageValue.SetLabel("Unavailable")
+		p.storageValue.SetCSSClasses([]string{"overview-stat-value", "muted"})
+		p.vaultValue.SetLabel("Not connected")
+		p.vaultValue.SetCSSClasses([]string{"overview-stat-value", "muted"})
+		p.entriesValue.SetLabel("—")
 	}
 
 	p.session.set("state", snapshot.State.String())
@@ -255,6 +379,13 @@ func optionalCount(value *uint64) string {
 		return "Unavailable until authorized"
 	}
 	return fmt.Sprintf("%d", *value)
+}
+
+func savedItems(credentials, totp *uint64) string {
+	if credentials == nil || totp == nil {
+		return "Authorize to view"
+	}
+	return fmt.Sprintf("%d credentials · %d codes", *credentials, *totp)
 }
 
 func enabledText(value bool) string {

@@ -1,5 +1,7 @@
 package ui
 
+import "strings"
+
 // themeCSS is intentionally small: colors, spacing, typography, borders, and
 // focus states. There are no gradients, shadows, glows, or decorative motion.
 const themeCSS = `
@@ -46,9 +48,97 @@ headerbar .title {
 }
 
 .nav-rail {
-  background-color: #0b0f14;
-  border-right: 1px solid #202932;
-  padding: 10px 8px;
+  background-color: transparent;
+  border: none;
+  padding: 2px 0;
+}
+
+.reference-sidebar {
+  background-color: #1d1b20;
+  border-right: 1px solid #49454f;
+  padding: 16px 12px 12px;
+}
+
+paned > separator.wide {
+  background-color: #49454f;
+  min-width: 5px;
+}
+
+paned > separator.wide:hover {
+  background-color: #d0bcff;
+}
+
+.sidebar-brand {
+  min-height: 48px;
+  padding: 2px 4px;
+}
+
+.brand-mark {
+  min-width: 42px;
+  min-height: 42px;
+  border-radius: 14px;
+  background-color: #4f378b;
+  color: #eaddff;
+  font-weight: 800;
+  font-size: 14px;
+}
+
+.brand-title {
+  color: #e6e0e9;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.brand-subtitle {
+  color: #cac4d0;
+  font-size: 9px;
+  letter-spacing: 0.07em;
+}
+
+.sidebar-device-card {
+  background-color: #211f26;
+  border: 1px solid #49454f;
+  border-radius: 22px;
+  padding: 12px;
+  color: #d0bcff;
+}
+
+.sidebar-device-title {
+  color: #e6e0e9;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.sidebar-device-status {
+  color: #cac4d0;
+  font-size: 11px;
+}
+
+.reference-sidebar.collapsed .sidebar-brand,
+.reference-sidebar.collapsed .sidebar-device-card {
+  padding-left: 0;
+  padding-right: 0;
+  justify-content: center;
+}
+
+.reference-sidebar.collapsed .sidebar-brand {
+  justify-content: center;
+}
+
+.reference-sidebar.collapsed .sidebar-brand button {
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0;
+}
+
+.reference-sidebar.collapsed .nav-item {
+  justify-content: center;
+  padding: 10px 0;
+}
+
+.reference-sidebar.collapsed row.nav-row:selected {
+  border-left-color: transparent;
+  border-radius: 18px;
 }
 
 .nav-section {
@@ -60,25 +150,25 @@ headerbar .title {
 }
 
 row.nav-row {
-  border-radius: 5px;
-  border-left: 2px solid transparent;
+  border-radius: 18px;
+  border-left: 0 solid transparent;
   padding: 0;
   margin: 1px 0;
 }
 
 row.nav-row:hover {
-  background-color: #161d25;
+  background-color: #2b2930;
 }
 
 row.nav-row:selected {
-  background-color: #1b242e;
-  border-left-color: #8bcbb8;
+  background-color: #4a4458;
 }
 
 .nav-item {
-  padding: 7px 9px;
+  padding: 9px 12px;
+  border-radius: 18px;
   font-size: 13px;
-  color: #9aa6b2;
+  color: #cac4d0;
 }
 
 row.nav-row:selected .nav-item {
@@ -86,11 +176,16 @@ row.nav-row:selected .nav-item {
 }
 
 .nav-icon {
-  color: #687582;
+  color: #cac4d0;
 }
 
 row.nav-row:selected .nav-icon {
-  color: #8bcbb8;
+  color: #eaddff;
+}
+
+row.nav-row:selected .nav-label {
+  color: #eaddff;
+  font-weight: 600;
 }
 
 .page {
@@ -106,6 +201,73 @@ row.nav-row:selected .nav-icon {
 .page-subtitle {
   font-size: 12px;
   color: #9aa6b2;
+}
+
+.overview-hero {
+  background-color: #151e25;
+  border: 1px solid #2a3943;
+  border-radius: 10px;
+  padding: 18px;
+}
+
+.overview-hero-icon {
+  color: #8bcbb8;
+  margin: 2px 4px 0 0;
+}
+
+.overview-hero-title {
+  color: #e6edf3;
+  font-size: 19px;
+  font-weight: 650;
+}
+
+.overview-hero-copy,
+.overview-device-copy {
+  color: #9aa6b2;
+  font-size: 13px;
+}
+
+.overview-card,
+.overview-device,
+.overview-next {
+  background-color: #111820;
+  border: 1px solid #202932;
+  border-radius: 8px;
+  padding: 14px;
+}
+
+.overview-stat-label {
+  color: #788692;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.08em;
+}
+
+.overview-stat-value {
+  color: #e6edf3;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.overview-device-title {
+  color: #e6edf3;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.overview-next {
+  background-color: #14211f;
+  border-color: #29433d;
+}
+
+.overview-next-copy {
+  color: #d6e6e1;
+  font-size: 13px;
+}
+
+.overview-details {
+  color: #9aa6b2;
+  font-size: 12px;
 }
 
 .section-title {
@@ -194,6 +356,14 @@ row.nav-row:selected .nav-icon {
   border-radius: 4px;
   padding: 8px 10px;
 }
+
+.activity-row {
+  border-bottom: 1px solid #49454f;
+  padding: 12px 8px;
+}
+
+.activity-ok { color: #9cd698; }
+.activity-error { color: #ffb4ab; }
 
 .separator {
   background-color: #202932;
@@ -414,3 +584,37 @@ label.dim {
 }
 
 `
+
+// material3GTKCSS maps the existing GTK stylesheet to the reference's default
+// dark amethyst tokens while retaining native GTK widgets and accessibility.
+func material3GTKCSS() string {
+	return strings.NewReplacer(
+		"#0d1117", "#141218",
+		"#0b0f14", "#141218",
+		"#111820", "#211f26",
+		"#151e25", "#211f26",
+		"#161d25", "#2b2930",
+		"#1b242e", "#4a4458",
+		"#202932", "#49454f",
+		"#28323c", "#49454f",
+		"#2a3943", "#49454f",
+		"#314251", "#49454f",
+		"#e6edf3", "#e6e0e9",
+		"#9aa6b2", "#cac4d0",
+		"#687582", "#938f99",
+		"#8bcbb8", "#d0bcff",
+		"#9ad6c4", "#eaddff",
+		"#82b99a", "#9cd698",
+		"#d5b575", "#f4c37d",
+		"#d98282", "#ffb4ab",
+		"#1d1a13", "#211f26",
+		"#5b4b2c", "#633b48",
+		"#4a2f33", "#633b48",
+		"border-radius: 4px", "border-radius: 6px",
+		"border-radius: 5px", "border-radius: 10px",
+		"border-radius: 8px", "border-radius: 16px",
+		"border-radius: 10px", "border-radius: 22px",
+		"border-radius: 12px", "border-radius: 22px",
+		"border-radius: 18px", "border-radius: 28px",
+	).Replace(themeCSS)
+}

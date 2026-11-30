@@ -48,7 +48,7 @@ unlock the vault or bypass the physical PIN.
 - `lock` clears the vault lock state and revokes CDC authorization.
 - `watch` polls status until interrupted.
 - JSON output for scripts (`--json`; `watch --json` emits JSON Lines).
-- The CLI remains cgo-free and has no third-party Go dependencies. The Linux
+- The CLI remains cgo-free and imports no third-party packages. The Linux
   desktop application uses the gotk4 bindings and GTK4. The optional Windows
   DLL prototype in `cmd/vaultkey-dll` uses cgo and is not part of the release.
 
@@ -95,11 +95,12 @@ unlock the vault or bypass the physical PIN.
   in the desktop process and are shown/copied only through explicit user
   actions; the app does not log or persist them. Go strings cannot be
   guaranteed to be zeroized.
-- The desktop accepts a password or TOTP URI only in an explicit add dialog
-  (or the simulator-only credential edit dialog) and clears the secret entry
-  after submission. The explicit host simulator can reveal and copy only its
-  temporary test values, and only after a Show/Copy action; it never copies a
-  value automatically.
+- The desktop accepts a password or TOTP URI only in an explicit add dialog.
+  The credential edit dialog pre-fills the fields returned by the authorized
+  `GET_CREDENTIAL` command; it never reads fields outside that window and
+  clears the secret entry after submission. The explicit host simulator can
+  reveal and copy only its temporary test values, and only after a Show/Copy
+  action; it never copies a value automatically.
 - Go strings are immutable, so the app cannot guarantee memory zeroization.
   A compromised host can observe the process; the device protects data at
   rest, not against a hostile host.
@@ -194,7 +195,7 @@ mingw-w64 toolchain and is deliberately kept out of `make release`:
 ```sh
 GOOS=windows GOARCH=amd64 CGO_ENABLED=1 CC=x86_64-w64-mingw32-gcc \
 go build -buildmode=c-shared -trimpath \
-  -ldflags '-s -w -X main.version=0.1.0 -X main.commit=prototype -X main.buildDate=2026-11-17T00:00:00Z' \
+  -ldflags '-s -w -X main.version=0.1.1 -X main.commit=prototype -X main.buildDate=2026-11-17T00:00:00Z' \
   -o dist/vaultkey_windows_amd64.dll ./cmd/vaultkey-dll
 ```
 
@@ -250,15 +251,18 @@ Global options may appear before or after the command:
 | `--port PATH` | auto-detect | Serial port. Also `VAULTKEY_PORT`. |
 | `--timeout DUR` | `5s` | Per-request timeout, `500ms`-`1m`. Also `VAULTKEY_TIMEOUT`. |
 | `--debug` | off | Log command names, sizes, and status to stderr. |
+| `--json-errors` | off | Write one JSON error object to stdout on failure. |
 | `--version` | | Print the app version and exit. |
 | `-h`, `--help` | | Show help. |
 
 | Command | Purpose | Needs unlock + CDC auth |
 |---|---|---|
+| `session` | Run the long-lived JSON Lines UI session. | no |
+| `capabilities [--json]` | Describe the machine interface without device access. | no |
 | `devices [--json]` | Probe candidate ports for a VaultKey. | no |
 | `info [--json]` | Product, firmware, hardware, protocol, port. | no |
 | `status [--json]` | Lock, RTC, storage, startup, display, USB, auth, counts. | no |
-| `doctor` | Read-only connection and authorization checks. | no |
+| `doctor [--json]` | Read-only connection and authorization checks. | no |
 | `time get [--json]` | Read the device's UTC clock. | no |
 | `time set [--unix N \| --rfc3339 T] [--json]` | Write UTC time (default: now). | yes |
 | `list [--query TEXT] [--offset N] [--limit 1-25] [--all] [--json]` | List labels and paginate. | yes |
@@ -268,6 +272,13 @@ Global options may appear before or after the command:
 | `delete --type credential\|totp --id N [--yes]` | Delete an entry after confirmation. | yes |
 | `lock [--json]` | Lock the vault and revoke CDC authorization. | no |
 | `watch [--interval DUR] [--json]` | Poll status until interrupted. | no |
+| `version [--json]` | Print the app version. | no |
+
+`session` is the interface the desktop application uses: one process owns the
+serial port and speaks the JSON Lines session protocol on stdin/stdout. Run
+`vaultkey help session` for the request and event shapes. Use
+`--json-errors` with `--json` when a script needs a machine-readable failure
+envelope; the exit code is unchanged.
 
 ### Examples
 
@@ -430,6 +441,7 @@ sequential numbers. Use `list` to discover them.
 ## Development and testing
 
 ```sh
+make verify       # one-shot: fmt, vet, builds, unit, race, GTK smoke, PTY, firmware sim
 make check        # gofmt check, go vet, unit tests, race tests
 make app-test     # native UI state and GTK package tests
 make app-smoke    # launch the GTK shell under Xvfb and close it cleanly
@@ -437,6 +449,11 @@ make firmware-sim-test # exercise real firmware command sources over a PTY
 make integration  # PTY simulator CLI + hidden-prompt checks (needs python3)
 make release      # six cross-built artifacts with SHA256SUMS
 ```
+
+`make verify` (or `./scripts/verify.sh`) is the single command to compile and
+test the project. It reports `PASS`/`FAIL`/`SKIP` per step and skips GTK, PTY,
+or firmware steps whose dependencies are missing. Pass `--quick` for the fast
+loop and `--cross` to add Linux/macOS CLI cross-builds.
 
 - Unit tests cover protocol framing, correlation, error mapping, validation,
   pagination, and ambiguous-write classification.
@@ -473,7 +490,7 @@ docs/TEST_REPORT.md      verification record and gaps
 docs/WINDOWS_AGENT_HANDOFF.md  brief for the Windows UI/session implementation
 docs/DLL_BUILD_NOTES.md  DLL prototype build failures and reproduction
 scripts/build-release.sh cross-build helper
-scripts/reproduce-dll-build.sh  reproduces the DLL build and its failures
+scripts/verify.sh       one-shot compile, test, and smoke pipeline
 ```
 
 ## Limitations
@@ -481,9 +498,9 @@ scripts/reproduce-dll-build.sh  reproduces the DLL build and its failures
 - **Physical hardware was not available.** USB enumeration, CDC/HID composite
   behavior, real RTC/storage faults, and the on-device authorization UI were
   not exercised against a rev-D board.
-- The app cannot display or export secrets from a physical VaultKey, by design
-  and by protocol. Only the explicit host simulator exposes temporary test
-  values.
+- Credential fields can be displayed only while the key is physically unlocked
+  and CDC provisioning is authorized, using the firmware `GET_CREDENTIAL`
+  command. There is no bulk export and no access outside that window.
 - The five-minute authorization window is enforced by the device; the app does
   not extend it.
 - Credential updates are full replacements. There is no partial field update.

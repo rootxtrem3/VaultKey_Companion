@@ -11,7 +11,7 @@ COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildDate=$(BUILD_DATE)
 
-.PHONY: all build app firmware-sim firmware-sim-test app-sim test app-test app-smoke race vet fmt check integration release install uninstall clean
+.PHONY: all build app firmware-sim firmware-sim-test app-sim test app-test app-smoke race vet fmt check verify integration release install uninstall clean
 
 all: build
 
@@ -76,6 +76,9 @@ fmt:
 	fi
 
 check: fmt vet test race
+
+verify:
+	./scripts/verify.sh
 
 integration:
 	./test/integration/run.sh

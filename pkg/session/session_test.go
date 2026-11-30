@@ -318,6 +318,23 @@ func TestEngineAllDeviceMethods(t *testing.T) {
 	}
 }
 
+func TestEngineReadsCredentialDetail(t *testing.T) {
+	device := newFakeDevice()
+	engine := newTestEngine(t, device)
+	sink := &sink{}
+
+	detail := result(t, send(t, engine, sink,
+		`{"id":1,"method":"credentials.get","params":{"id":7}}`))
+	if detail["entry_id"] != float64(7) || detail["password"] != "secret" {
+		t.Fatalf("unexpected credential detail: %v", detail)
+	}
+
+	if code := errorCode(t, send(t, engine, sink,
+		`{"id":2,"method":"credentials.get","params":{"id":0}}`)); code != "invalid_params" {
+		t.Fatalf("invalid id code %q", code)
+	}
+}
+
 func TestEngineErrorsStayMachineReadable(t *testing.T) {
 	device := newFakeDevice()
 	engine := newTestEngine(t, device)

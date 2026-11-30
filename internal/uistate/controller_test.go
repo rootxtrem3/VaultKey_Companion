@@ -151,6 +151,35 @@ func TestSimulatorDetailsRequireExplicitSimulatedSession(t *testing.T) {
 	}
 }
 
+func TestReadCredentialRequiresAuthenticatedPhysicalSession(t *testing.T) {
+	controller := New(Options{Post: func(fn func()) { fn() }})
+	denied := make(chan error, 1)
+	controller.ReadCredential(7, func(_ vaultkey.CredentialDetail, err error) {
+		denied <- err
+	})
+	if err := <-denied; err == nil {
+		t.Fatal("disconnected snapshot was allowed to read a credential")
+	}
+
+	controller.device = &blockingDevice{}
+	controller.snap = Snapshot{State: Authenticated, Simulated: false}
+	read := make(chan vaultkey.CredentialDetail, 1)
+	controller.ReadCredential(7, func(detail vaultkey.CredentialDetail, err error) {
+		if err != nil {
+			t.Errorf("credential detail: %v", err)
+		}
+		read <- detail
+	})
+	select {
+	case detail := <-read:
+		if detail.ID != 7 || detail.Password != "test-password" {
+			t.Fatalf("credential detail = %#v", detail)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("credential read callback timed out")
+	}
+}
+
 func TestDisconnectReturnsBeforeInFlightReadAndScrubs(t *testing.T) {
 	device := &blockingDevice{
 		started: make(chan struct{}),

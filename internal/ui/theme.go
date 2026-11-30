@@ -227,6 +227,11 @@ row.nav-row:selected .nav-label {
   font-size: 13px;
 }
 
+.overview-stats {
+  margin-top: 2px;
+  margin-bottom: 2px;
+}
+
 .overview-card,
 .overview-device,
 .overview-next {

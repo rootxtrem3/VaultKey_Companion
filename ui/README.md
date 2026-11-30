@@ -103,7 +103,7 @@ paging with `offset` and `limit`.
 
 ## Limits
 
-`LIMITS` mirrors `internal/vaultkey/types.go`: service 64, username 128,
+`LIMITS` mirrors `pkg/vaultkey/types.go`: service 64, username 128,
 password 256, URL 192, notes 512, query 64, TOTP URI 1024, request line 2048,
 page limit 25, page offset 256, and 128 credentials plus 128 TOTP entries.
 The device remains the authority; the UI validates early so the user gets a

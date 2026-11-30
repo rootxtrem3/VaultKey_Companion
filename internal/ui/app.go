@@ -422,11 +422,26 @@ func (f *frontend) showPage(name string) {
 		return
 	}
 	for index, candidate := range []string{"overview", "vault", "add", "authenticator", "activity", "usb", "settings"} {
-		if candidate == name {
-			f.navigation.SelectRow(f.navigation.RowAtIndex(index))
-			f.stack.SetVisibleChildName(name)
+		if candidate != name {
+			continue
+		}
+		row := f.navigation.RowAtIndex(index)
+		already := f.navigation.SelectedRow() == row
+		f.navigation.SelectRow(row)
+		if name == "add" {
+			// The Add credential row is an action, not a stack child. Selecting
+			// it runs the row handler, which opens the vault page and its add
+			// dialog. Re-selecting an already active row emits no signal.
+			if already {
+				f.stack.SetVisibleChildName("vault")
+				if target, ok := f.pages["vault"].(activatablePage); ok {
+					target.Activate()
+				}
+			}
 			return
 		}
+		f.stack.SetVisibleChildName(name)
+		return
 	}
 }
 
@@ -435,5 +450,10 @@ func (f *frontend) visiblePageName() string {
 	if row == nil {
 		return ""
 	}
-	return row.Name()
+	name := row.Name()
+	if name == "add" {
+		// The add action always lands on the vault page.
+		return "vault"
+	}
+	return name
 }

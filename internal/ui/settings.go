@@ -55,14 +55,10 @@ func newSettingsPage(
 	device.SetRowSpacing(12)
 	device.SetHExpand(true)
 
-	lockTimeout := gtk.NewSpinButtonWithRange(30, 3600, 30)
-	lockTimeout.SetValue(float64(settings.LockTimeoutSeconds))
-	lockTimeout.SetSensitive(false)
-	lockTimeout.SetTooltipText("Firmware protocol v1 does not expose the device lock timeout")
 	addSettingRow(
 		device, 0, "Lock timeout",
-		"Read-only until the firmware exposes this setting over VKCP.",
-		lockTimeout,
+		"The VaultKey firmware controls when the device locks.",
+		label("Set by firmware", "field-muted"),
 	)
 
 	page.sync = gtk.NewButtonWithLabel("Synchronize now")

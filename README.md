@@ -179,8 +179,10 @@ for physical protocol-v1 devices. See
 firmware files, host substitutions, known firmware compatibility shims, and
 limitations.
 
-Release artifacts for Linux, macOS, and Windows (amd64 and arm64) plus
-`SHA256SUMS`:
+Release artifacts for Linux, macOS, and Windows (amd64 and arm64), with
+`SHA256SUMS` and a `RELEASE-MANIFEST.txt` recording the clean source revision,
+build details, and artifact hashes. Release builds require a clean Git tree;
+the manifest is traceability metadata, not a publisher signature:
 
 ```sh
 make release               # writes to dist/

@@ -12,24 +12,12 @@ import (
 
 // Settings is the persisted desktop preference set.
 type Settings struct {
-	LockTimeoutSeconds          int  `json:"lock_timeout_seconds"`
-	SynchronizeClock            bool `json:"synchronize_clock"`
-	RequirePhysicalConfirmation bool `json:"require_physical_confirmation"`
-	ClearSessionOnDisconnect    bool `json:"clear_session_on_disconnect"`
-	StartMinimized              bool `json:"start_minimized"`
-	CloseToTray                 bool `json:"close_to_tray"`
+	StartMinimized bool `json:"start_minimized"`
 }
 
 // Defaults returns the settings used when no file exists.
 func Defaults() Settings {
-	return Settings{
-		LockTimeoutSeconds:          300,
-		SynchronizeClock:            false,
-		RequirePhysicalConfirmation: true,
-		ClearSessionOnDisconnect:    true,
-		StartMinimized:              false,
-		CloseToTray:                 false,
-	}
+	return Settings{}
 }
 
 // Path returns the settings file location.
@@ -58,13 +46,11 @@ func Load() (Settings, error) {
 	if err := json.Unmarshal(data, &settings); err != nil {
 		return Defaults(), fmt.Errorf("settings file is not valid JSON: %w", err)
 	}
-	settings.normalize()
 	return settings, nil
 }
 
 // Save writes settings atomically with owner-only permissions.
 func Save(settings Settings) error {
-	settings.normalize()
 	path, err := Path()
 	if err != nil {
 		return err
@@ -100,13 +86,4 @@ func Save(settings Settings) error {
 		return err
 	}
 	return os.Rename(tempName, path)
-}
-
-func (s *Settings) normalize() {
-	if s.LockTimeoutSeconds < 30 {
-		s.LockTimeoutSeconds = 30
-	}
-	if s.LockTimeoutSeconds > 3600 {
-		s.LockTimeoutSeconds = 3600
-	}
 }

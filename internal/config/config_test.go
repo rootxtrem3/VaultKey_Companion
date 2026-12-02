@@ -23,7 +23,6 @@ func TestSaveRoundTripAndPermissions(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
 	want := Defaults()
-	want.LockTimeoutSeconds = 900
 	want.StartMinimized = true
 
 	if err := Save(want); err != nil {
@@ -46,14 +45,14 @@ func TestSaveRoundTripAndPermissions(t *testing.T) {
 	}
 }
 
-func TestLoadNormalizesTimeout(t *testing.T) {
+func TestLoadIgnoresRemovedPreferences(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
 	path := filepath.Join(dir, "vaultkey", "companion.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte(`{"lock_timeout_seconds":2}`), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(`{"lock_timeout_seconds":2,"start_minimized":true,"close_to_tray":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -61,7 +60,7 @@ func TestLoadNormalizesTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if got.LockTimeoutSeconds != 30 {
-		t.Fatalf("timeout = %d, want 30", got.LockTimeoutSeconds)
+	if !got.StartMinimized {
+		t.Fatalf("StartMinimized = false, want true")
 	}
 }

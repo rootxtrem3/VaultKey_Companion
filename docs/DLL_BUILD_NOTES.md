@@ -453,7 +453,7 @@ These are not build failures, but they matter to a UI host.
   `HARDWARE\DEVICEMAP\SERIALCOMM` and the DLL probes every port with `HELLO`.
   It does not walk USB registry entries for VID `303A`. Opening unrelated COM
   ports can toggle DTR and disturb other devices. Phase A in
-  `docs/WINDOWS_AGENT_HANDOFF.md` adds the VID walk.
+  a future Windows-specific update can add the VID walk.
 - **Lexicographic port order.** `COM10` sorts before `COM2`; natural sorting
   is not implemented.
 - **Idle reads are not tolerated.** Windows `ReadFile` returns `(0, nil)` on a

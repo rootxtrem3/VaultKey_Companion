@@ -2,9 +2,8 @@
 
 > **Historical record.** This report was captured for the `0.1.0` build and
 > predates the current `0.1.1` GTK/firmware work. Treat it as a past snapshot,
-> not as the current verification state. See `PROGRESS.md` for the current
-> status and rerun `go test ./...` plus `test/integration/run.sh` before relying
-> on any figure below.
+> not as the current verification state. Rerun `go test ./...` plus
+> `test/integration/run.sh` before relying on any figure below.
 
 Date: 2026-11-21
 

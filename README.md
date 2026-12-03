@@ -1,17 +1,17 @@
 # VaultKey Companion
 
 VaultKey Companion provides a native GTK4 desktop application for Linux and a
-cgo-free `vaultkey` command-line client. Both talk to the VaultKey rev-D USB
-security key over its CDC-ACM serial interface using the VaultKey USB protocol.
-The current companion work includes a firmware change for authorized
-credential readback; see `PROGRESS.md` for status and hardware validation gaps.
+cgo-free `vaultkey` command-line client. Both connect to the VaultKey USB
+security key over USB.
+Credential details are available only while the device is unlocked and has
+authorized the USB connection.
 
 The companion can manage entries and reveal credential fields only while the
 key is physically unlocked and CDC provisioning is authorized. It cannot
 unlock the vault or bypass the physical PIN.
 
 > **Hardware status:** this version was validated end-to-end against a
-> protocol-faithful PTY simulator because no physical rev-D board was available
+> protocol-faithful PTY simulator because no physical board was available
 > during development. The simulator is test-only; the shipped binary contains
 > no fake-device code. See [docs/TEST_REPORT.md](docs/TEST_REPORT.md).
 
@@ -45,7 +45,7 @@ unlock the vault or bypass the physical PIN.
   masked detail view, and delete with confirmation.
 - TOTP import from an `otpauth://totp/` URI.
 - Time management with validation against the DS1307 calendar range.
-- `lock` clears the vault lock state and revokes CDC authorization.
+- `lock` locks the vault and revokes USB authorization.
 - `watch` polls status until interrupted.
 - JSON output for scripts (`--json`; `watch --json` emits JSON Lines).
 - The CLI remains cgo-free and imports no third-party packages. The Linux
@@ -139,9 +139,10 @@ make app                   # bin/vaultkey-companion (Linux, GTK4)
 ./bin/vaultkey-companion
 ```
 
-The companion reads full credential fields only while the key is physically
-unlocked and CDC provisioning is authorized. Secret readback has not yet been
-verified on physical hardware; see `PROGRESS.md` for current validation status.
+The companion reads credential fields only while the key is physically
+unlocked and USB access is authorized. Physical-device validation is still
+needed; see [docs/TEST_REPORT.md](docs/TEST_REPORT.md) for the available test
+record.
 
 Direct build:
 
@@ -489,7 +490,6 @@ tools/firmware-sim/      host adapters and launcher for real firmware sources
 docs/FIRMWARE_SIMULATOR.md  simulator architecture, usage, and limitations
 ui/index.html            legacy non-runtime layout sample
 docs/TEST_REPORT.md      verification record and gaps
-docs/WINDOWS_AGENT_HANDOFF.md  brief for the Windows UI/session implementation
 docs/DLL_BUILD_NOTES.md  DLL prototype build failures and reproduction
 scripts/build-release.sh cross-build helper
 scripts/verify.sh       one-shot compile, test, and smoke pipeline
@@ -499,7 +499,7 @@ scripts/verify.sh       one-shot compile, test, and smoke pipeline
 
 - **Physical hardware was not available.** USB enumeration, CDC/HID composite
   behavior, real RTC/storage faults, and the on-device authorization UI were
-  not exercised against a rev-D board.
+  not exercised against a Rev-E board.
 - Credential fields can be displayed only while the key is physically unlocked
   and CDC provisioning is authorized, using the firmware `GET_CREDENTIAL`
   command. There is no bulk export and no access outside that window.
@@ -513,5 +513,5 @@ scripts/verify.sh       one-shot compile, test, and smoke pipeline
 - Windows and macOS binaries were cross-compiled but only Linux was executed in
   the development environment.
 - The Windows DLL prototype was built and statically inspected, but not loaded
-  on Windows and not tested against a rev-D board. Only amd64 is built; no
+  on Windows and not tested against a Rev-E board. Only amd64 is built; no
   arm64 mingw toolchain is available.
